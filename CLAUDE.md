@@ -1,0 +1,42 @@
+# TEKALUM · Vidrios y estructuras
+
+Notas para quien trabaje en este sistema (Andrés o Claude). Lee esto antes de
+cambiar algo. Lo técnico de cómo está hecho el código está en `README.md`.
+
+## Dónde vive el código
+- Desde el 11 dic 2026 el código de verdad vive en GitHub, rama `main`
+  (repositorio `vulcanlaid-ia/tekalum-sistema`). Ya no se publica desde el PC.
+- Antes de trabajar en local: `git pull`. Al terminar: commit y `git push`
+  (o un pull request). Así no se pisan los cambios hechos desde otro lado.
+- La carpeta vieja del PC y `cloudflare/subir-github.sh` ya no son el camino
+  para publicar. Si se vuelve a correr ese script desde la carpeta vieja, puede
+  devolver archivos a una versión anterior: mejor trabajar en un clon del repo.
+
+## Cómo se publica
+- Cada push a `main` corre `.github/workflows/publicar.yml`: instala, construye
+  (`node construir.js`), corre las pruebas (`npm test` en `cloudflare/`) y,
+  solo si todas pasan, publica con `wrangler pages deploy` en el proyecto de
+  Cloudflare Pages `vidriosyestructuras` (https://vidriosyestructuras.pages.dev).
+- Necesita dos secretos del repo: `CLOUDFLARE_API_TOKEN` (permiso Cloudflare
+  Pages: Edit) y `CLOUDFLARE_ACCOUNT_ID`. Sin ellos construye y prueba, pero
+  no publica.
+- Los pull requests solo se construyen y prueban; no publican.
+- También se puede publicar a mano desde GitHub: pestaña Actions →
+  "Publicar en Cloudflare" → Run workflow.
+- Los secretos de la app (`APP_CLAVE`, `ANTHROPIC_API_KEY`, `CUENTAS`) viven en
+  Cloudflare Pages y no se tocan al publicar.
+- La base de datos de producción es D1 `vidrios-db`. Publicar no la cambia.
+  Nunca escribir en ella sin el sí de Andrés.
+
+## Datos
+- El repo no lleva datos reales. `construir.js` usa
+  `cloudflare/datos-iniciales-vacio.mjs` cuando no encuentra los datos reales;
+  la base de producción ya fue sembrada (26 oct 2026), así que no pasa nada.
+- Nunca subir claves, datos de clientes ni datos personales al repo.
+
+## Decisiones y contexto
+Anota aquí, con fecha, cada decisión sobre el sistema (qué se acordó, por qué),
+para que cualquier sesión la vea antes de preparar un arreglo. Sin nombres de
+clientes ni datos personales: mientras el repo sea público, cualquiera lo lee.
+
+- 2026-12-11: el código pasa a vivir en GitHub y se publica solo desde `main`.
