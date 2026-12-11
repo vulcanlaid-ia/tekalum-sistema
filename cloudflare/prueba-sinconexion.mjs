@@ -103,7 +103,7 @@ chk("desde la primera visita la página queda guardada en el equipo", listo0.pag
 for (const k of Object.keys(golpes)) delete golpes[k];bytes.length = 0;
 await w(36000);
 console.log("  en 36 s sin cambios, el navegador pidió:", JSON.stringify(golpes));
-chk("sin cambios NO baja todos los datos de nuevo (solo pregunta la versión)", !golpes.all && (golpes.version || 0) >= 2, golpes);
+chk("sin cambios NO baja todos los datos de nuevo (solo pregunta el pulso)", !golpes.all && (golpes.pulso || 0) >= 2, golpes);
 const bv = bytes.filter(([u]) => u.includes("/api/version")).map(([, b]) => b);
 console.log("  tamaño de cada consulta de versión (con cabeceras, sin comprimir):", bv.join(", "), "bytes");
 
@@ -170,7 +170,7 @@ chk("subió el egreso 2 y el ingreso", !!sq.prepare("SELECT 1 FROM docs WHERE co
 chk("el servidor los marcó con quién los registró (la auxiliar)", enServidor("egresos", id1)?._creadoPor === "car");
 chk("el egreso del contador apareció en la pantalla de la auxiliar", await esperar(`store.egresos.some(e=>e.id==="e-contador-mientras")`, 25));
 chk("lo que el servidor rechazó NO se perdió: quedan 2 con problema", (await ev(`window.VYE_COLA.fallidos()`)) === 2, await ev(`window.VYE_COLA.fallidos()`));
-chk("no se cambió el egreso viejo (la auxiliar no edita lo ya guardado)", enServidor("egresos", "eg-viejo").valor === 50000);
+chk("no se cambió el egreso viejo (la auxiliar no edita lo ya guardado sin escribir el motivo)", enServidor("egresos", "eg-viejo").valor === 50000);
 chk("el egreso de octubre (que se cerró mientras ella no tenía internet) NO entró", !sq.prepare("SELECT 1 FROM docs WHERE data LIKE '%Egreso de octubre sin internet%'").get());
 const aviso2 = await ev(`document.getElementById("vye-estado")?.textContent||""`);
 console.log("  aviso al volver:", aviso2);
@@ -178,7 +178,7 @@ chk("aparece el aviso rojo con los que no se pudieron subir", /2 registros no se
 await ev(`document.getElementById("vye-estado").click()`);await w(300);
 const panel = await ev(`document.getElementById("vye-panel")?.innerText||""`);
 console.log("  panel:", panel.replace(/\n+/g, " | ").slice(0, 420));
-chk("el panel dice por qué el servidor los rechazó", /no cambiarlos ni borrarlos/i.test(panel) && /cerrado/i.test(panel), panel.slice(0, 200));
+chk("el panel dice por qué el servidor los rechazó", /motivo de la edición|no cambiarlos ni borrarlos/i.test(panel) && /cerrado/i.test(panel), panel.slice(0, 200));
 await shot("sinred-3-panel");
 await ev(`window.confirm=()=>true;document.querySelectorAll('[data-vp="descartar"]').forEach(b=>b.click())`);await w(500);
 chk("se pueden descartar los rechazados", (await ev(`window.VYE_COLA.fallidos()`)) === 0);
@@ -198,7 +198,7 @@ chk("ya muestra el menú de su rol sin esperar al servidor", (await ev(`document
 chk("el aviso blanco de \"Cargando…\" desaparece", await ev(`!document.getElementById("vye-carga")`));
 // la MISMA página (sin ETag, como en Cloudflare): al abrir varias veces NO debe aparecer el aviso de versión nueva
 retardo.index = 0;retardo.all = 0;
-const olvidarRevision = () => ev(`caches.open("tekalum-v4").then(c=>c.delete("/shell-revisado")).then(()=>1)`);
+const olvidarRevision = () => ev(`caches.open("tekalum-v5").then(c=>c.delete("/shell-revisado")).then(()=>1)`);
 for (let i = 0; i < 2; i++) { await olvidarRevision(); await c("Page.reload"); await esperar(`typeof store!=="undefined"&&modo==="compartido"`, 20); await w(2500); }
 chk("con la misma página y sin ETag NO aparece el aviso de versión nueva (el error de hoy)", await ev(`!document.getElementById("vye-nueva")`));
 // se revisa como máximo cada 10 minutos: abrir de nuevo no vuelve a bajar la página

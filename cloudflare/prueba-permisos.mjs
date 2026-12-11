@@ -124,6 +124,21 @@ esperar("auxiliar NO cambia la cuenta de un pago ya hecho", await PATCH("car", "
 esperar("auxiliar NO reescribe un abono anterior", await PATCH("car", "egresos", "e-car", { abonos: [{ id: "a1", f: "2026-11-11", valor: 1, cuenta: "c1" }, { id: "a2", f: "2026-11-12", valor: 50, cuenta: "c1" }] }), "no");
 esperar("auxiliar NO quita un abono", await PATCH("car", "egresos", "e-car", { abonos: [] }), "no");
 esperar("auxiliar NO cambia un ingreso ya cobrado", await PATCH("car", "ingresos", "ing-pagado", { cobrado: false }), "no");
+// correcciones con motivo escrito (18 nov 2026): la auxiliar edita si deja el porqué; nunca borra
+{
+  const eg = leer("egresos", "eg-pagado"), ed = (m, prev = eg.ediciones || []) => [...prev, { f: "2026-11-18T10:00:00Z", por: "car", motivo: m }];
+  esperar("auxiliar NO corrige el valor con un motivo muy corto", await PUT("car", "egresos", "eg-pagado", { ...eg, valor: 2, ediciones: ed("x") }), "no");
+  esperar("auxiliar SÍ corrige el valor de un egreso si escribe el motivo", await PUT("car", "egresos", "eg-pagado", { ...eg, valor: 2, ediciones: ed("La factura decía 2, no 1") }), "ok");
+  const eg2 = leer("egresos", "eg-pagado");
+  esperar("la corrección queda guardada con su motivo", { s: eg2.valor === 2 && eg2.ediciones?.length === 1 ? 200 : 0, b: eg2 }, "ok");
+  esperar("auxiliar NO reescribe el motivo de una corrección anterior", await PUT("car", "egresos", "eg-pagado", { ...eg2, valor: 3, ediciones: [{ ...eg2.ediciones[0], motivo: "otro motivo distinto" }, { f: "2026-11-18T11:00:00Z", motivo: "segunda corrección" }] }), "no");
+  esperar("auxiliar NO corrige otra vez sin agregar un motivo nuevo", await PUT("car", "egresos", "eg-pagado", { ...eg2, valor: 3 }), "no");
+  esperar("auxiliar sigue sin poder borrar un egreso corregido", await DEL("car", "egresos", "eg-pagado"), "no");
+  const ing = leer("ingresos", "ing-pagado");
+  esperar("auxiliar SÍ corrige un ingreso si escribe el motivo", await PUT("car", "ingresos", "ing-pagado", { ...ing, concepto: "Venta Ana (corregido)", ediciones: [{ f: "2026-11-18T10:00:00Z", motivo: "El concepto estaba mal escrito" }] }), "ok");
+  esperar("gestión (Cristian) guarda un producto nuevo desde la cotización libre", await PUT("cris", "items", "it-libre", { cod: "P0099", nombre: "Vidrio templado 8 mm", tipo: "producto", cat: "fab", unidad: "MTK", precio: 150000, activo: true }), "ok");
+  esperar("gestión NO cambia un producto ya guardado", await PUT("cris", "items", "it-libre", { cod: "P0099", nombre: "Vidrio templado 8 mm", tipo: "producto", cat: "fab", unidad: "MTK", precio: 1, activo: true }), "no");
+}
 esperar("auxiliar NO cambia el valor de un traslado", await PUT("car", "traslados", "t-car", { f: "2026-11-10", de: "a", a: "b", valor: 99 }), "no");
 esperar("auxiliar NO borra un traslado", await DEL("car", "traslados", "t-car"), "no");
 esperar("auxiliar NO edita un aporte", await PUT("car", "inversion", "iv-car", { f: "2026-11-10", socio: "S", valor: 99, cat: "capital", tipoAporte: "dinero" }), "no");
@@ -143,7 +158,12 @@ esperar("auxiliar NO cambia el mapa de cuentas", await PUT("car", "config", "con
 esperar("auxiliar NO cierra una conciliación", await PUT("car", "config", "contable", { ...leer("config", "contable"), conc: { ...leer("config", "contable").conc, "b1|2026-10": { ok: {}, cerrada: { f: "x", por: "C" } } } }), "no");
 esperar("auxiliar NO reabre una conciliación cerrada", await PUT("car", "config", "contable", { ...leer("config", "contable"), conc: { ...leer("config", "contable").conc, "b1|2026-09": { ok: {} } } }), "no");
 esperar("auxiliar NO cambia los precios del taller", await PUT("car", "config", "precios", { operacion: { z: 1 } }), "no");
-esperar("auxiliar NO cambia cotizaciones", await PUT("car", "cotizaciones", "q1", { numero: "COT-1", cliente: { nombre: "Cambiado" } }), "no");
+esperar("auxiliar guarda una cotización nueva", await PUT("car", "cotizaciones", "q-car", { numero: "COT-9", cliente: { nombre: "Nuevo" } }), "ok");
+esperar("auxiliar corrige una cotización", await PUT("car", "cotizaciones", "q-car", { numero: "COT-9", cliente: { nombre: "Corregido" } }), "ok");
+esperar("auxiliar NO borra una cotización", await DEL("car", "cotizaciones", "q-car"), "no");
+esperar("auxiliar crea la orden de trabajo al aprobar", await PUT("car", "ordenes", "o-car", { numero: "OT-9", estado: "pendiente" }), "ok");
+esperar("auxiliar NO cambia una orden de trabajo", await PUT("car", "ordenes", "o-car", { numero: "OT-9", estado: "terminada" }), "no");
+esperar("auxiliar NO toca la bodega", await PUT("car", "bodega", "b-car", { cantidad: 1 }), "no");
 esperar("auxiliar NO cambia los usuarios", await PUT("car", "config", "usuarios", { nombres: { car: "Otra" } }), "no");
 esperar("auxiliar NO cambia el valor ni la fecha de un equipo en la contabilidad", await PUT("car", "maquinaria", "maq-contab", { nombre: "Cortadora", contab: "compra", valor: 1, fAdq: "2026-10-01", foto: "" }), "no");
 
@@ -156,6 +176,24 @@ esperar("Cristian: cambia los precios y costos del taller", await PUT("cris", "c
 esperar("Cristian: vende chatarra (ingreso de chatarra)", await PUT("cris", "ingresos", "i-chat", { f: "2026-11-10", tipo: "chatarra", valor: 50000, cliente: "Chatarrería", cobrado: true }), "ok");
 esperar("Cristian: registra una compra a bodega", await PUT("cris", "compras", "co-cris", { fecha: "2026-11-10", proveedor: "P", total: 10 }), "ok");
 esperar("Cristian: la contabiliza (egreso ligado a su compra)", await PUT("cris", "egresos", "e-cris", { f: "2026-11-10", cat: "materiales", valor: 10, tercero: "P", pagado: false, compraId: "co-cris" }), "ok");
+await PUT("cris", "compras", "co-flete", { fecha: "2026-11-10", proveedor: "P", total: 100000, destino: "bodega", flete: { acarreo: 30000 } });
+const FL = { f: "2026-11-10", cat: "materiales", valor: 30000, tercero: "Acarreo", pagado: true, fleteDe: "co-flete" };
+esperar("Cristian NO registra un flete con otro valor", await PUT("cris", "egresos", "e-fl0", { ...FL, valor: 90000 }), "no");
+esperar("Cristian NO registra un flete sin compra", await PUT("cris", "egresos", "e-fl0", { ...FL, fleteDe: "no-existe" }), "no");
+esperar("Cristian: registra el flete de su compra", await PUT("cris", "egresos", "e-fl1", FL), "ok");
+esperar("Cristian NO repite el flete de la misma compra", await PUT("cris", "egresos", "e-fl2", FL), "no");
+esperar("Cristian: escribe en la guía de materiales", await PUT("cris", "guia", "g-p.ALN1101", { nota: "x" }), "ok");
+const SOL = { tipo: "error", asunto: "A", detalle: "B", adj: [], estado: "pendiente", seguimiento: [], creada: "2026-12-02T00:00:00Z" }, seg = (por) => [{ f: "x", por, txt: "hola" }];
+esperar("Cristian: envía una solicitud", await PUT("cris", "solicitudes", "s1", SOL), "ok");
+esperar("auxiliar: envía una solicitud", await PUT("car", "solicitudes", "s2", SOL), "ok");
+esperar("auxiliar NO nace resuelta", await PUT("car", "solicitudes", "s3", { ...SOL, estado: "resuelta" }), "no");
+esperar("auxiliar NO toca la de Cristian", await PUT("car", "solicitudes", "s1", { ...SOL, seguimiento: seg("car") }), "no");
+esperar("Cristian NO la marca resuelta", await PUT("cris", "solicitudes", "s1", { ...SOL, estado: "resuelta", seguimiento: seg("cris") }), "no");
+esperar("Cristian NO cambia el texto enviado", await PUT("cris", "solicitudes", "s1", { ...SOL, asunto: "Z", seguimiento: seg("cris") }), "no");
+esperar("Cristian: comenta la suya", await PUT("cris", "solicitudes", "s1", { ...SOL, seguimiento: seg("cris") }), "ok");
+esperar("Cristian NO la borra con seguimiento", await DEL("cris", "solicitudes", "s1"), "no");
+esperar("auxiliar: borra la suya sin respuesta", await DEL("car", "solicitudes", "s2"), "ok");
+esperar("auxiliar NO cambia la guía", await PUT("car", "guia", "g-p.ALN1101", { nota: "y" }), "no");
 esperar("Cristian: el sistema aprende la regla del proveedor", await PUT("cris", "config", "contable", { ...leer("config", "contable"), reglasProv: { q: { destino: "bodega" } } }), "ok");
 esperar("Cristian: registra una herramienta (sin contabilidad)", await PUT("cris", "maquinaria", "m-cris", { nombre: "Taladro 2", valor: 100 }), "ok");
 esperar("Cristian: cambia la foto de un equipo contabilizado", await PATCH("cris", "maquinaria", "maq-contab", { foto: "f1" }), "ok");

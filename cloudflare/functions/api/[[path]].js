@@ -14,7 +14,7 @@
 import iniciales from "../../datos-iniciales.mjs";
 import Anthropic from "@anthropic-ai/sdk";
 
-const COLECCIONES = ["nominas", "cotizaciones", "bodega", "maquinaria", "proveedores", "config", "personal", "ordenes", "retazos", "chatarra", "caja", "auditoria", "archivos", "archivos_img", "compras", "egresos", "inversion", "aprendizaje", "referencias", "conjuntos", "sistemas", "personalizadas", "ingresos", "cuentas", "traslados", "asientos", "terceros", "ventas", "notasdoc", "items", "publicas"];
+const COLECCIONES = ["etiquetas", "nominas", "horas", "cotizaciones", "bodega", "maquinaria", "proveedores", "config", "personal", "ordenes", "retazos", "chatarra", "caja", "auditoria", "archivos", "archivos_img", "compras", "egresos", "inversion", "aprendizaje", "referencias", "conjuntos", "sistemas", "personalizadas", "guia", "solicitudes", "ingresos", "cuentas", "traslados", "asientos", "terceros", "ventas", "notasdoc", "items", "publicas"];
 // Registros que solo se pueden crear: no se modifican ni se borran (historial inalterable)
 const SOLO_AGREGAR = ["auditoria", "caja", "chatarra"];
 
@@ -186,29 +186,32 @@ function revisarNominaServidor(CONT, data, previo) {
 //   admin     → todo.
 //   contador  → Finanzas completa, incluido cerrar y reabrir meses y años. Es el único que corrige lo ya registrado.
 //   auxiliar  → Finanzas, pero solo registra: ingresos, egresos, traslados, ventas, compras, conciliar el banco.
-//               No cambia ni borra lo ya guardado (para que nadie "cuadre" números), no cierra, no hace notas ni asientos.
+//               No borra lo ya guardado, no cierra, no hace notas ni asientos. Puede corregir un ingreso o egreso
+//               solo si deja escrito el motivo (queda en el historial "ediciones" del documento).
 //   usuario   → sistema de gestión (cotizador, bodega, proveedores, órdenes). Sin acceso a Finanzas; no ve nóminas.
 //   proyector → como "usuario" en la gestión, y Finanzas en solo consulta (incluida la nómina).
 // Niveles por colección:  rw = crear, cambiar y borrar · cu = crear y cambiar · c = solo crear · r = solo leer · - = ni verla.
 // Un "*" al final significa que además aplican condiciones propias (ver condicion()).
 const ROL_TXT = { admin: "Administrador", contador: "Contador", auxiliar: "Auxiliar contable", usuario: "Gestión", proyector: "Gerencia" };
-const G_GESTION = ["cotizaciones", "ordenes", "retazos", "proveedores", "bodega", "aprendizaje", "referencias", "conjuntos", "sistemas", "personalizadas"];
+const G_GESTION = ["cotizaciones", "ordenes", "retazos", "proveedores", "bodega", "aprendizaje", "referencias", "conjuntos", "sistemas", "personalizadas", "guia"];
 const G_FIN = ["ingresos", "egresos", "traslados", "inversion", "ventas", "notasdoc", "asientos", "cuentas", "nominas", "personal", "terceros", "items", "compras", "maquinaria"];
-const G_LIBRES = ["archivos", "archivos_img", "publicas"];
+const G_LIBRES = ["etiquetas", "horas", "archivos", "archivos_img", "publicas"];
 const G_AGREGAR = ["auditoria", "caja", "chatarra"];
 const lote = (cols, nv) => Object.fromEntries(cols.map((c) => [c, nv]));
-const BASE_GESTION = { ...lote(G_GESTION, "rw"), ...lote(G_FIN, "r"), ingresos: "c*", egresos: "c*", compras: "rw*", maquinaria: "rw*", ...lote(G_LIBRES, "rw"), ...lote(G_AGREGAR, "c") };
+const BASE_GESTION = { ...lote(G_GESTION, "rw"), ...lote(G_FIN, "r"), ingresos: "c*", egresos: "c*", items: "c", compras: "rw*", maquinaria: "rw*", ...lote(G_LIBRES, "rw"), ...lote(G_AGREGAR, "c") };
 const NIVELES = {
   contador: { ...lote(G_GESTION, "r"), bodega: "rw", ...lote(G_FIN, "rw"), ...lote(G_LIBRES, "rw"), ...lote(G_AGREGAR, "c") },
   auxiliar: {
     ...lote(G_GESTION, "r"), ...lote(G_FIN, "r"),
+    // hace y corrige cotizaciones (sin borrarlas); la orden de trabajo se crea sola al aprobar; puede guardar sus modelos
+    cotizaciones: "cu", ordenes: "c", personalizadas: "cu",
     ingresos: "c*", egresos: "c*", traslados: "c", inversion: "c", ventas: "cu*", terceros: "cu", items: "c", compras: "rw*", maquinaria: "rw*",
     ...lote(G_LIBRES, "rw"), ...lote(G_AGREGAR, "c"),
   },
   usuario: { ...BASE_GESTION, nominas: "-" },
   proyector: { ...BASE_GESTION },
 };
-const nivelDe = (rol, col) => (rol === "admin" ? "rw" : NIVELES[rol]?.[col] ?? "r");
+const nivelDe = (rol, col) => (rol === "admin" ? "rw" : col === "solicitudes" ? "c*" : NIVELES[rol]?.[col] ?? "r");
 const tablaAcceso = (rol) => Object.fromEntries(COLECCIONES.map((c) => [c, nivelDe(rol, c)]));
 const FIN_SET = new Set(G_FIN);
 // de "personal" (que ahora trae salario, documento, EPS…) el rol de gestión solo ve lo que necesita para asignar órdenes
@@ -244,6 +247,12 @@ async function tieneEgresos(env, compraId) {
   const f = await env.DB.prepare("SELECT 1 AS ok FROM docs WHERE col = 'egresos' AND json_extract(data, '$.compraId') = ?1 LIMIT 1").bind(compraId).first();
   return !!f;
 }
+// corrección de la auxiliar: agrega UNA entrada nueva al historial con el motivo, sin tocar las anteriores
+function conMotivo(previo, data) {
+  const A = Array.isArray(previo.ediciones) ? previo.ediciones : [], B = Array.isArray(data.ediciones) ? data.ediciones : [];
+  return B.length === A.length + 1 && A.every((x, i) => canon(x) === canon(B[i])) && String(B[B.length - 1]?.motivo || "").trim().length >= 5;
+}
+const msgMotivo = "Para corregir un movimiento ya guardado escribe el motivo de la edición (mínimo 5 letras).";
 const CAMPOS_COBRO = ["cobrado", "causado", "fCobro", "cuenta"];
 const CAMPOS_PAGO = ["pagado", "fPago", "fPagoReg", "cuenta", "pagoId", "abonos", "anticipo", "fAnticipo"];
 const CAMPOS_CAUSA = ["destino", "cat", "venc", "causaModo", "causadaPor", "ctaLineas", "sinConta", "aporteId", "aporteSocio"];
@@ -259,10 +268,18 @@ async function condicion(env, rol, col, id, previo, data, borrar) {
       if (borrar) return msgFijo(rol);
       if (!cam.length) return null;
       // cobrar algo que estaba a crédito
-      return previo.cobrado === false && data.cobrado === true && cam.every((k) => CAMPOS_COBRO.includes(k)) ? null : msgFijo(rol);
+      if (previo.cobrado === false && data.cobrado === true && cam.every((k) => CAMPOS_COBRO.includes(k))) return null;
+      return conMotivo(previo, data) ? null : msgMotivo;   // corrección con motivo escrito
     case "egresos":
       if (nuevo) {
         if (aux) return null;
+        // flete pagado aparte por una compra a bodega: debe coincidir con lo que dice esa compra y registrarse una sola vez
+        if (!data.compraId && data.fleteDe) {
+          const compra = await compraServidor(env, data.fleteDe);
+          if (!compra || data.cat !== "materiales" || data.f !== compra.fecha || !(+data.valor > 0) || +data.valor !== +compra.flete?.acarreo) return "El flete no coincide con la compra.";
+          const ya = await env.DB.prepare("SELECT 1 AS ok FROM docs WHERE col = 'egresos' AND json_extract(data, '$.fleteDe') = ?1 LIMIT 1").bind(data.fleteDe).first();
+          return ya ? "El flete de esa compra ya está registrado." : null;
+        }
         if (!data.compraId) return msgFin(rol);
         const compra = await compraServidor(env, data.compraId);
         if (!compra) return "La compra indicada no existe.";
@@ -278,7 +295,8 @@ async function condicion(env, rol, col, id, previo, data, borrar) {
       if (borrar) return msgFijo(rol);
       if (!cam.length) return null;
       // registrar un pago o un abono de algo que estaba por pagar, sin tocar el valor ni cambiar un pago ya hecho
-      if (!cam.every((k) => CAMPOS_PAGO.includes(k))) return msgFijo(rol);
+      if (conMotivo(previo, data)) return null;            // corrección con motivo escrito
+      if (!cam.every((k) => CAMPOS_PAGO.includes(k))) return msgMotivo;
       if (cam.includes("pagado") && !(previo.pagado === false && data.pagado === true)) return msgFijo(rol);
       if (previo.pagado !== false && cam.some((k) => ["pagado", "fPago", "fPagoReg", "cuenta", "pagoId"].includes(k))) return msgFijo(rol);
       if (cam.includes("abonos")) {
@@ -292,6 +310,7 @@ async function condicion(env, rol, col, id, previo, data, borrar) {
       if (!aux) return msgFin(rol);
       if (borrar) return previo.estado === "borrador" ? null : msgFijo(rol);
       if (previo.estado === "borrador") return data.estado === "anulada" ? msgFijo(rol) : null;   // un borrador se puede completar y contabilizar
+      if (cam.length && cam.every((k) => ["cliente", "clienteNit"].includes(k))) return null;      // corregir el nombre o NIT del cliente (viene de la cotización)
       return cam.length ? msgFijo(rol) : null;                                                    // lo contabilizado no se toca (anular es del contador)
     case "compras": {
       if (nuevo) return null;
@@ -334,17 +353,30 @@ function permisoConfig(rol, id, data, previo, borrar) {
   if (id === "contable") return permisoContable(rol, data, previo);
   return "Solo el administrador cambia esta configuración (usuarios y nombres).";
 }
+// solicitudes de mejora o de error: todos crean; quien la pidió puede comentar o volver a abrirla; responder y cerrar es del administrador
+function permisoSolicitud(sesion, data, previo, borrar) {
+  if (!previo) return borrar ? null : data.estado === "pendiente" && !(data.seguimiento || []).length ? null : "Una solicitud nueva queda pendiente.";
+  if (previo._creadoPor !== sesion.usuario) return "Solo quien hizo la solicitud o el administrador pueden cambiarla.";
+  const A = previo.seguimiento || [];
+  if (borrar) return previo.estado === "pendiente" && !A.length ? null : "Esta solicitud ya tiene seguimiento: solo la borra el administrador.";
+  const B = Array.isArray(data.seguimiento) ? data.seguimiento : [];
+  if (cambiosDe(previo, data).some((k) => k !== "estado" && k !== "seguimiento")) return "Una solicitud enviada no se cambia. Agrega un comentario.";
+  if (B.length !== A.length + 1 || A.some((x, i) => canon(x) !== canon(B[i])) || !String(B[B.length - 1]?.txt || "").trim() || B[B.length - 1].por !== sesion.usuario) return "Escribe el comentario.";
+  return data.estado === previo.estado || data.estado === "pendiente" ? null : "Solo el administrador cambia el estado de la solicitud.";
+}
 // devuelve el mensaje de por qué NO se permite, o null si se permite. previo = documento guardado (null si es nuevo); data = null si es un borrado
 async function revisarPermiso(env, sesion, col, id, data, previo, borrar) {
   const rol = sesion.rol;
   if (sesion.conversionCotizacion && ["cotizaciones", "ventas", "ingresos"].includes(col) && !borrar) return null;
+  if (sesion.quitarVenta && ["cotizaciones", "ventas", "ordenes"].includes(col) && !borrar) return null;
   if (rol === "admin") return null;
   if (col === "config") return permisoConfig(rol, id, data, previo, borrar);
+  if (col === "solicitudes") return permisoSolicitud(sesion, data, previo, borrar);
   const nv = nivelDe(rol, col), base = nv.replace("*", "");
   if (nv.endsWith("*")) return condicion(env, rol, col, id, previo, data, borrar);
   if (base === "rw") return null;
   if (base === "r" || base === "-") return msgLectura(rol, col);
-  if (base === "cu") return borrar ? msgFijo(rol) : null;
+  if (base === "cu") return !borrar ? null : col === "cotizaciones" ? `Tu rol (${ROL_TXT[rol]}) puede hacer y corregir cotizaciones, pero no borrarlas. Márcala como perdida o pídele al administrador que la borre.` : msgFijo(rol);
   if (base === "c") return previo || borrar ? msgFijo(rol) : null;
   return null;
 }
@@ -455,8 +487,12 @@ async function validar(request, env) {
   if (env.CUENTAS) {
     let cuentas;
     try { cuentas = JSON.parse(env.CUENTAS); } catch { return null; }
-    // CUENTAS_EXTRA: cuentas agregadas después, sin tocar las de CUENTAS; {"usuario":{"baja":true}} cierra una cuenta
-    if (env.CUENTAS_EXTRA) { try { const x = JSON.parse(env.CUENTAS_EXTRA); for (const k of Object.keys(x)) { if (x[k]?.baja) delete cuentas[k]; else if (!Object.hasOwn(cuentas, k)) cuentas[k] = x[k]; } } catch {} }
+    // CUENTAS_EXTRA, CUENTAS_EXTRA2, CUENTAS_EXTRA3…: cuentas agregadas después, sin tocar las anteriores (un secreto no se puede
+    // leer para ampliarlo). Ninguna reemplaza a una que ya exista; {"usuario":{"baja":true}} cierra una cuenta
+    for (const n of ["CUENTAS_EXTRA", "CUENTAS_EXTRA2", "CUENTAS_EXTRA3", "CUENTAS_EXTRA4", "CUENTAS_EXTRA5"]) {
+      if (!env[n]) continue;
+      try { const x = JSON.parse(env[n]); for (const k of Object.keys(x)) { if (x[k]?.baja) delete cuentas[k]; else if (!Object.hasOwn(cuentas, k)) cuentas[k] = x[k]; } } catch {}
+    }
     const usuario = (request.headers.get("x-usuario") || "").trim().toLowerCase();
     const c = Object.hasOwn(cuentas, usuario) ? cuentas[usuario] : null;
     if (!c || !(await igual(clave, String(c.clave)))) return null;
@@ -481,6 +517,12 @@ async function tablas(env) {
     env.DB.prepare("CREATE TABLE IF NOT EXISTS sesiones (sid TEXT PRIMARY KEY, usuario TEXT, nombre TEXT, desde TEXT, hasta TEXT, ip TEXT, lugar TEXT, lat REAL, lon REAL, prec REAL, gps INTEGER, disp TEXT, pantalla TEXT)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS sesiones_hasta ON sesiones (hasta)"),
   ]);
+  // pulso: un contador que sube con cada cambio. Preguntar "¿hay algo nuevo?" cuesta leer una sola fila.
+  try {
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS pulso (id INTEGER PRIMARY KEY, n INTEGER NOT NULL)").run();
+    await env.DB.prepare("INSERT OR IGNORE INTO pulso (id, n) VALUES (1, 1)").run();
+    for (const ev of ["INSERT", "UPDATE", "DELETE"]) await env.DB.prepare("CREATE TRIGGER IF NOT EXISTS pulso_" + ev.toLowerCase() + " AFTER " + ev + " ON docs BEGIN UPDATE pulso SET n = n + 1 WHERE id = 1; END").run();
+  } catch (e) { console.error("pulso", e.message); }
   tablasListas = true;
 }
 // nombre visible de cada usuario: el que ponga el administrador (config/usuarios) o el de la cuenta
@@ -495,7 +537,7 @@ const ipDe = (request) => request.headers.get("cf-connecting-ip") || "";
 function resumenDe(col, d) {
   if (!d || typeof d !== "object") return "";
   const cli = typeof d.cliente === "object" ? d.cliente?.nombre : d.cliente;
-  const partes = [d.numero, d.num && "N.º " + d.num, d.nombre, d.concepto, cli, d.tercero, d.proveedor, d.socio];
+  const partes = [d.numero, d.asunto, d.num && "N.º " + d.num, d.nombre, d.concepto, cli, d.tercero, d.proveedor, d.socio];
   const v = +d.valor || +d.total || 0;
   if (v) partes.push("$ " + Math.round(v).toLocaleString("es-CO"));
   return [...new Set(partes.filter((x) => x && typeof x === "string" || typeof x === "number").map(String))].join(" · ").slice(0, 200);
@@ -615,12 +657,14 @@ async function escribirLote(request, env, sesion, operaciones, clave, intento = 
     if (data && previo && col !== "config" && nivelDe(sesion.rol, col) !== "-" && canon(sinSellos(previo)) === canon(sinSellos(data))) { iguales.push(filtrarLectura(sesion.rol, col, [{ id, data: previo }]).map((d) => ({ col, id, data: d.data }))[0]); continue; }
     let error = await revisarPermiso(env, sesion, col, id, data, previo, borrar);
     if (error) throw fallo(error);
-    if (SOLO_AGREGAR.includes(col) && (borrar || previo)) throw fallo("Registro inalterable: no se puede modificar ni borrar.");
+    // excepción: el administrador puede borrar los ejemplos que venían con el sistema (no tienen sello de quién los creó)
+    const ejemplo = borrar && sesion.rol === "admin" && previo?.sim === true && !previo._creadoF;
+    if (SOLO_AGREGAR.includes(col) && (borrar || previo) && !ejemplo) throw fallo("Registro inalterable: no se puede modificar ni borrar.");
     error = await revisarCierreServidor(env, col, data, previo);
     if (error) throw fallo(error);
-    if (col === "cotizaciones" && previo?.conversionVentaId) {
-      if (!data || ["subtotal", "descuento", "cliente", "items", "conversionVentaId"].some((k) => canon(previo[k]) !== canon(data[k])))
-        throw fallo("La cotización ya tiene documento de venta: corrige sus valores con el contador, sin alterar el original.");
+    if (col === "cotizaciones" && previo?.conversionVentaId && !sesion.quitarVenta) {
+      if (!data || ["subtotal", "descuento", "items", "lineas", "costos", "conversionVentaId"].some((k) => canon(previo[k]) !== canon(data[k])))
+        throw fallo("La cotización ya tiene documento de venta: sus valores no se cambian. Guarda los cambios como una cotización nueva o pide al contador una nota.");
       if (canon(previo.f_instalada) !== canon(data.f_instalada) && (cerradoCon(CONT, diaColombia(previo.f_instalada)) || cerradoCon(CONT, diaColombia(data.f_instalada))))
         throw fallo("La entrega afecta un período cerrado. Pide al contador que lo reabra.");
     }
@@ -737,12 +781,42 @@ async function convertirCotizacion(request, env, sesion) {
     cuenta = c && JSON.parse(c.data);
     if (!cuenta || cuenta.activa === false) throw fallo("Elige una caja o banco activo para el dinero recibido.");
   }
-  const ventaId = "cot-" + id, ingresoId = "abono-" + id;
+  // si antes se creó y se anuló porque el cliente no abonó, la nueva venta usa otro registro: la anulada queda en el historial
+  const libre = async (col, base) => { for (let n = 1; ; n++) { const x = n > 1 ? base + "-" + n : base; if (!(await env.DB.prepare("SELECT 1 AS x FROM docs WHERE col = ?1 AND id = ?2").bind(col, x).first())) return x; } };
+  const ventaId = await libre("ventas", "cot-" + id), ingresoId = await libre("ingresos", "abono-" + id);
   const condiciones = { porcentajeInicial:porcentaje, anticipoPactado:pactado, abonadoAlConvertir:abonado+recibido, inicioSinCompletar:incompleto, autorizadoPor:sesion.usuario, f:fecha };
   const venta = { estado:"contabilizada", tipoDoc:"CB", f:fecha, venc:b.entrega && fechaValida(b.entrega) && b.entrega >= fecha ? b.entrega : "", cliente:q.cliente?.nombre || "", cotId:id, cc:q.cc || "PROD", forma:"k:30", origen:"cotizacion-aprobada", reconocimiento:"entrega", conIva:false, lineas:[{cta:"4120",desc:"Fabricación e instalación según cotización " + (q.numero || id),cant:1,pu:total,dcto:0,ivaT:0}],ret:[],fe:{estado:"no"},condicionesPago:condiciones,creado:new Date().toISOString(),notas:"Documento interno. No transmitido a DIAN. El cobro y el saldo se registran por separado." };
   const ops = [{col:"cotizaciones",id,data:{...q,conversionVentaId:ventaId,condicionesPago:condiciones},previo:q},{col:"ventas",id:ventaId,data:venta,previo:null}];
   if (recibido) ops.push({col:"ingresos",id:ingresoId,previo:null,data:{f:fecha,tipo:"saldo",cuenta:b.cuenta,valor:recibido,cotId:id,ventaId,ventaRef:"cot:"+id,cliente:venta.cliente,concepto:"Abono inicial · "+q.numero,cobrado:true,causado:false,rete:0,reteica:0,origen:"cotizacion-aprobada"}});
   return escribirLote(request, env, {...sesion,conversionCotizacion:true}, ops, String(b.clave || ""));
+}
+
+// El cliente no abonó: se anula la venta (queda en el historial con su número) y la cotización vuelve a estar sin aprobar.
+async function quitarVentaCotizacion(request, env, sesion) {
+  if (!["admin", "contador"].includes(sesion.rol)) throw fallo("Solo el administrador o el contador pueden quitar una venta.");
+  const b = await leerCuerpo(request), id = String(b.cotId || ""), estado = String(b.estado || "enviada");
+  if (!ID_VALIDO.test(id) || !["borrador", "enviada", "perdida", "cancelada"].includes(estado)) throw fallo("Cotización no válida.", 400);
+  const fila = await env.DB.prepare("SELECT data FROM docs WHERE col = 'cotizaciones' AND id = ?1").bind(id).first();
+  if (!fila) throw fallo("La cotización no existe.", 404);
+  const q = JSON.parse(fila.data);
+  const lista = async (col, campo, valor) => (await env.DB.prepare("SELECT id, data FROM docs WHERE col = ?1 AND json_extract(data, '$." + campo + "') = ?2").bind(col, valor).all()).results.map((r) => ({ id: r.id, d: JSON.parse(r.data) }));
+  const ventas = (await lista("ventas", "cotId", id)).filter((v) => v.d.estado !== "anulada");
+  if (!ventas.length) throw fallo("Esta cotización no tiene una venta para quitar.");
+  if (q.estado === "instalada") throw fallo("El trabajo ya está entregado: la venta no se puede quitar.");
+  let pagos = (await lista("ingresos", "cotId", id)).length;
+  for (const v of ventas) {
+    if (v.d.tipoDoc === "FV") throw fallo("Es una factura electrónica: se anula con una nota crédito.");
+    pagos += (await lista("ingresos", "ventaId", v.id)).length;
+    if ((await lista("notasdoc", "ref", v.id)).some((n) => n.d.estado !== "anulada")) throw fallo((v.d.num || "La venta") + " tiene notas registradas: no se puede quitar.");
+  }
+  if (pagos) throw fallo("Esta venta ya tiene pagos registrados. Primero el contador debe revisar esos pagos.");
+  const ots = (await lista("ordenes", "cotId", id)).filter((o) => o.d.estado !== "anulada");
+  if (q.descontado || ots.some((o) => o.d.estado !== "pendiente" || (o.d.despachos || []).length)) throw fallo("El taller ya recibió material para este trabajo. Anula primero la orden de trabajo.");
+  const f = new Date().toISOString(), motivo = "El cliente no hizo el abono", { conversionVentaId, condicionesPago, f_aprobada, f_produccion, ...resto } = q;
+  const ops = [{ col: "cotizaciones", id, previo: q, data: { ...resto, estado, actualizada: f, ["f_" + estado]: q["f_" + estado] || f, ventasQuitadas: [...(q.ventasQuitadas || []), ...ventas.map((v) => ({ num: v.d.num || "", f, por: sesion.usuario }))] } }];
+  for (const v of ventas) ops.push({ col: "ventas", id: v.id, previo: v.d, data: { ...v.d, estado: "anulada", anuladaF: f, anuladaPor: sesion.nombre || sesion.usuario, anuladaMotivo: motivo } });
+  for (const o of ots) ops.push({ col: "ordenes", id: o.id, previo: o.d, data: { ...o.d, estado: "anulada", anulada: { f, por: sesion.usuario, motivo }, historial: [...(o.d.historial || []), { f, t: "OT anulada: " + motivo, por: sesion.usuario }] } });
+  return escribirLote(request, env, { ...sesion, quitarVenta: true }, ops, String(b.clave || ""));
 }
 
 export async function onRequest({ request, env, params }) {
@@ -768,12 +842,17 @@ export async function onRequest({ request, env, params }) {
     if (ruta === "enlinea" && metodo === "GET") return await enLinea(env, sesion);
 
     if (ruta === "convertir-cotizacion" && metodo === "POST") return json(await convertirCotizacion(request, env, sesion));
+    if (ruta === "quitar-venta" && metodo === "POST") return json(await quitarVentaCotizacion(request, env, sesion));
     if (ruta === "lote" && metodo === "POST") {
       const b = await leerCuerpo(request);
       return json(await escribirLote(request, env, sesion, b.operaciones, b.clave));
     }
     if (ruta === "ia") return await ia(request, env, metodo);
 
+    if (ruta === "pulso" && metodo === "GET") {
+      const r = await env.DB.prepare("SELECT n, (SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'pulso_%') AS t FROM pulso WHERE id = 1").first().catch(() => null);
+      return json({ p: r && r.t === 3 ? r.n : 0 });   // 0 = no se puede confiar: se revisa con /version
+    }
     if (ruta === "version" && metodo === "GET") return json(await versionDe(env, sesion.rol));
     if (ruta === "cambios" && metodo === "GET") {
       // solo los documentos tocados desde la fecha dada (se repiten los del mismo instante por si hubo dos cambios juntos)

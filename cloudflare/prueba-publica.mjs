@@ -1,0 +1,20 @@
+// Prueba de la página pública /c/<token> con SQLite en memoria
+import { DatabaseSync } from "node:sqlite";
+import fs from "node:fs";
+const sq = new DatabaseSync(":memory:");
+sq.exec(fs.readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
+sq.exec("CREATE TABLE bitacora (n INTEGER PRIMARY KEY AUTOINCREMENT, f TEXT NOT NULL, usuario TEXT, nombre TEXT, accion TEXT, col TEXT, doc TEXT, resumen TEXT, ip TEXT, lugar TEXT, sid TEXT)");
+const ord = (sql, a) => [...sql.matchAll(/\?(\d+)/g)].map((m) => a[+m[1] - 1] ?? null);
+const st = (sql, a = []) => ({ bind: (...x) => st(sql, x), run: async () => ({ meta: { changes: sq.prepare(sql.replace(/\?\d+/g, "?")).run(...ord(sql, a)).changes } }), first: async () => sq.prepare(sql.replace(/\?\d+/g, "?")).get(...ord(sql, a)) ?? null, all: async () => ({ results: sq.prepare(sql.replace(/\?\d+/g, "?")).all(...ord(sql, a)) }) });
+const env = { DB: { prepare: (s) => st(s) } };
+const ins = sq.prepare("INSERT INTO docs (col,id,data,updated) VALUES (?,?,?,?)");
+ins.run("cotizaciones", "q1", JSON.stringify({ numero: "COT-0007", estado: "enviada" }), "x");
+ins.run("publicas", "abcdefghijkmnp", JSON.stringify({ cotId: "q1", numero: "COT-0007", cliente: "INVEROBRAS", css: ".doc{color:#123}", html: "<div class='doc'>Documento</div>", empresa: { nombre: "TEKALUM", whatsapp: "313 650 0847" } }), "x");
+const { onRequest } = await import("./functions/c/[token].js");
+const ir = async (m, t, b) => { const r = await onRequest({ request: Object.assign(new Request("http://x/c/" + t, { method: m, headers: { "content-type": "application/json" }, body: b ? JSON.stringify(b) : undefined }), { cf: { city: "Bogotá", country: "CO" } }), env, params: { token: t } }); return [r.status, await r.text()]; };
+let [s1, h] = await ir("GET", "abcdefghijkmnp"); console.log("GET", s1, h.includes("Documento"), h.includes("wa.me/573136500847"), h.includes("Acepto la cotización"));
+await ir("GET", "abcdefghijkmnp");
+console.log("POST", JSON.stringify(await ir("POST", "abcdefghijkmnp", { r: "aprobada" })));
+console.log("malo", (await ir("GET", "noexiste123456"))[0], (await ir("GET", "<script>"))[0]);
+console.log("cotización", sq.prepare("SELECT data, por FROM docs WHERE id='q1'").get());
+console.log("bitácora", sq.prepare("SELECT accion, nombre, resumen, lugar FROM bitacora").all().map((x) => Object.values(x).join(" | ")));

@@ -14,7 +14,9 @@
   const IDB=(()=>{let p=null;
     const abrir=()=>p ||= new Promise((ok,mal)=>{try{const r=indexedDB.open("tekalum",1);r.onupgradeneeded=()=>{const d=r.result;d.createObjectStore("kv");d.createObjectStore("cola",{keyPath:"n",autoIncrement:true})};r.onsuccess=()=>ok(r.result);r.onerror=()=>mal(r.error)}catch(e){mal(e)}});
     const tx=async(st,modo,fn)=>{const d=await abrir();return new Promise((ok,mal)=>{const t=d.transaction(st,modo),s=t.objectStore(st);let res;const q=fn(s);if(q)q.onsuccess=()=>res=q.result;t.oncomplete=()=>ok(res);t.onerror=()=>mal(t.error);t.onabort=()=>mal(t.error)})};
-    return {get:k=>tx("kv","readonly",s=>s.get(k)),set:(k,v)=>tx("kv","readwrite",s=>s.put(v,k)),borrar:k=>tx("kv","readwrite",s=>s.delete(k)),cola:()=>tx("cola","readonly",s=>s.getAll()),add:o=>tx("cola","readwrite",s=>s.add(o)),put:o=>tx("cola","readwrite",s=>s.put(o)),del:n=>tx("cola","readwrite",s=>s.delete(n))}})();
+    return {get:k=>tx("kv","readonly",s=>s.get(k)),set:(k,v)=>tx("kv","readwrite",s=>s.put(v,k)),borrar:k=>tx("kv","readwrite",s=>s.delete(k)),cola:()=>tx("cola","readonly",s=>s.getAll()),add:o=>tx("cola","readwrite",s=>s.add(o)),put:o=>tx("cola","readwrite",s=>s.put(o)),del:n=>tx("cola","readwrite",s=>s.delete(n)),
+      // lee la entrada tal como está ahora (otra ventana pudo subirla o cambiarla) y la modifica en el mismo paso; si ya no está, no la vuelve a crear
+      cambiar:async(n,fn)=>{const d=await abrir();return new Promise((ok,mal)=>{const t=d.transaction("cola","readwrite"),s=t.objectStore("cola"),q=s.get(n);let res=null;q.onsuccess=()=>{const o=q.result;if(!o)return;const x=fn(o);if(x){s.put(x);res=x}};t.oncomplete=()=>ok(res);t.onerror=()=>mal(t.error);t.onabort=()=>mal(t.error)})}}})();
 
   /* ===================== Estado de los datos =====================
      base  = lo que dice el servidor (la última copia que se pudo bajar)
@@ -24,6 +26,17 @@
   let cola=[],sinInternet=false,ultimoOk=0,vaciando=false,desdeCopia=0,enviandoAhora=null;
   let transaccion=null,colaEscrituras=Promise.resolve();   // operación agrupada en preparación y orden de las escrituras
   const listo=Promise.race([(async()=>{try{cola=(await IDB.cola()).filter(e=>e&&(e.metodo||e.lote))}catch{cola=[]}pintarEstado()})(),new Promise(r=>setTimeout(r,3000))]);
+  // varias ventanas del mismo equipo comparten la cola: se vuelve a leer para no trabajar con una copia vieja
+  async function leerCola(){
+    let L;try{L=(await IDB.cola()).filter(e=>e&&(e.metodo||e.lote))}catch{return}
+    const antes=JSON.stringify(cola),m=new Map(cola.map(e=>[e.n,e]));
+    cola=L.map(e=>{const v=m.get(e.n);if(!v)return e;for(const k of Object.keys(v))delete v[k];return Object.assign(v,e)});
+    // lo rechazado por repetido que ya tiene en el servidor una versión igual o más nueva no hace falta
+    for(const e of cola.filter(e=>e.usuario===USR()&&e.estado==="fallido"&&/ya se usó con otros datos/.test(e.error||"")&&superada(e)))await quitar(e);
+    if(JSON.stringify(cola)!==antes){reconstruir();notificar();pintarEstado()}
+  }
+  const enBase=o=>(base?.[o.col]||[]).find(x=>x.id===o.id)?.data;
+  const superada=e=>{const L=opsDe(e);return !!L.length&&L.every(o=>{const g=enBase(o);return o.data?.actualizada&&g?.actualizada&&g.actualizada>=o.data.actualizada})};
   const pendientes=()=>cola.filter(e=>e.usuario===USR()&&e.estado==="pendiente");
   const fallidos=()=>cola.filter(e=>e.usuario===USR()&&e.estado==="fallido");
   const copia=(x)=>x===undefined?undefined:JSON.parse(JSON.stringify(x));
@@ -101,14 +114,18 @@
     if(d.ver.n!==confirmados.size)return false; // alguien borró algo: se baja todo una vez para cuadrar
     ver=d.ver;return true;
   }
+  let pulso=0;
   async function sincronizar(){
+    // el pulso se lee ANTES de bajar: si algo cambia mientras tanto, la próxima consulta lo trae
+    const p=(await api("/pulso").catch(e=>{if(e.code==="offline"||e.code==="not_granted")throw e;return {p:0}})).p;
     if(base&&ver){
+      if(p&&p===pulso)return false;
       const v=await api("/version");
-      if(v.n===ver.n&&v.u===ver.u)return false;
+      if(v.n===ver.n&&v.u===ver.u){pulso=p;return false}
       if(!(await delta()))await completo();
-      return true;
+      pulso=p;return true;
     }
-    await completo();return true;
+    await completo();pulso=p;return true;
   }
   async function cargarCopia(){
     try{
@@ -120,9 +137,13 @@
     }catch{return false}
   }
   let tCopia=0;
+  addEventListener("pagehide",()=>{if(tCopia){clearTimeout(tCopia);escribirCopia()}});
   function guardarCopia(){
     clearTimeout(tCopia);
-    tCopia=setTimeout(()=>{if(!base)return;const b={};for(const [c,L] of Object.entries(base))if(c!=="archivos_img")b[c]=L;IDB.set("snap:"+USR(),{base:b,ver,t:Date.now()}).catch(()=>{})},1500);
+    tCopia=setTimeout(escribirCopia,400);
+  }
+  function escribirCopia(){
+    tCopia=0;if(!base)return;const b={};for(const [c,L] of Object.entries(base))if(c!=="archivos_img")b[c]=L;IDB.set("snap:"+USR(),{base:b,ver,t:Date.now()}).catch(()=>{});
   }
   function refrescar(){
     if(transaccion)return Promise.resolve();   // mientras se prepara una operación agrupada no se cambian los datos de debajo
@@ -131,6 +152,7 @@
       try{
         await listo;
         if(!base)await cargarCopia();         // se abre ya con la copia guardada (con internet lenta no se espera a bajar todo)
+        await leerCola();
         await vaciar();                       // primero se sube lo que se registró sin internet
         const cambio=await sincronizar();
         enLinea();fallos=0;
@@ -153,8 +175,15 @@
     if(vaciando||!pendientes().length)return;
     vaciando=true;pintarEstado();
     const correr=async()=>{
+      // primero una consulta mínima: si no hay conexión no se envía nada, y lo que espera se puede seguir corrigiendo
+      try{(await llamar("/pulso")).fin()}catch{fueraDeLinea();return}
+      await leerCola();   // ya con el turno: otra ventana pudo haber subido algo
+      const malos=new Map();   // documentos cuyo cambio anterior fue rechazado: lo que sigue sobre ellos no se sube encima
       for(const e of pendientes()){
-        if(!e.intentado){e.intentado=true;try{await IDB.put(e)}catch{}}   // pudo haber llegado al servidor: si se le funde algo, cambia de clave
+        const previa=opsDe(e).map(o=>malos.get(o.col+"|"+o.id)).find(Boolean);
+        if(previa){e.estado="fallido";e.error=previa;try{await IDB.cambiar(e.n,o=>({...o,estado:"fallido",error:previa}))}catch{}continue}
+        // se marca y se lee en el mismo paso: desde aquí ya no se le funde nada, porque pudo haber llegado al servidor
+        try{const x=await IDB.cambiar(e.n,o=>({...o,intentado:true}));if(!x){cola=cola.filter(y=>y!==e);continue}Object.assign(e,x)}catch{e.intentado=true}
         let r;enviandoAhora=e;
         try{r=e.lote?await llamar("/lote",{method:"POST",body:JSON.stringify(e.lote)},40000)
                     :await llamar(e.ruta,{method:e.metodo,body:e.body===undefined?undefined:JSON.stringify(e.body),headers:undefined},40000)}
@@ -166,29 +195,30 @@
         if(r.status>=500||r.status===429)return;                          // el servidor no pudo ahora: se intenta luego
         // 400/403/409: el servidor lo rechazó (permiso, mes cerrado, otra persona cambió el documento): no se pierde, se muestra para decidir
         let msg="";try{msg=(await r.json()).error||""}catch{}
-        e.estado="fallido";e.error=msg||("Error "+r.status);try{await IDB.put(e)}catch{}
+        e.estado="fallido";e.error=msg||("Error "+r.status);try{if(!await IDB.cambiar(e.n,o=>({...o,estado:"fallido",error:e.error}))){cola=cola.filter(y=>y!==e);continue}}catch{}
+        for(const o of opsDe(e))malos.set(o.col+"|"+o.id,e.error);
       }
     };
     try{if(navigator.locks)await navigator.locks.request("vye-cola",{ifAvailable:true},async l=>{if(l)await correr()});else await correr()}
     finally{vaciando=false;reconstruir();notificar();pintarEstado()}
   }
   // guarda un lote en la cola; un cambio de un solo documento que aún no ha intentado subir se funde con él
-  async function encolar(lote,fundible){
+  async function encolar(lote,fundible,intentado){
     if(fundible&&lote.operaciones.length===1){
       const o=lote.operaciones[0];
       for(let i=cola.length-1;i>=0;i--){const p=cola[i];
         if(p.usuario!==USR()||p.estado!=="pendiente"||!p.lote)continue;
         const j=p.lote.operaciones.findIndex(x=>x.col===o.col&&x.id===o.id);if(j<0)continue;
-        if(p===enviandoAhora)break;   // se está enviando en este momento: no se toca, el cambio va en otra entrada
-        // si ya se intentó subir, pudo haber llegado con la clave anterior: con otros datos lleva clave nueva (si sí llegó,
-        // el servidor lo rechaza por conflicto y queda visible en el panel; nunca se pierde en silencio)
-        if(p.intentado){p.lote.clave=nuevaClave();p.intentado=false}
+        if(p===enviandoAhora||p.intentado)break;   // ya se intentó subir y pudo haber llegado: no se toca, el cambio va en otra entrada
         const nuevo=p.lote.operaciones[j].previo===null&&!confirmados.has(o.col+"|"+o.id);   // se había creado sin internet
-        if(o.data===null&&nuevo){p.lote.operaciones.splice(j,1);if(!p.lote.operaciones.length)await quitar(p);else try{await IDB.put(p)}catch{}}
-        else{p.lote.operaciones[j]={...p.lote.operaciones[j],data:o.data};try{await IDB.put(p)}catch{}}
+        let x=null,borra=false;
+        try{x=await IDB.cambiar(p.n,v=>{const k=v.intentado||v.estado!=="pendiente"?-1:v.lote.operaciones.findIndex(y=>y.col===o.col&&y.id===o.id);if(k<0)return null;
+          if(o.data===null&&nuevo)v.lote.operaciones.splice(k,1);else v.lote.operaciones[k]={...v.lote.operaciones[k],data:o.data};borra=!v.lote.operaciones.length;return v})}catch{}
+        if(!x)break;   // otra ventana la está subiendo o ya la subió
+        Object.assign(p,x);if(borra)await quitar(p);
         reconstruir();notificar();pintarEstado();return}
     }
-    const e={usuario:USR(),lote,ts:new Date().toISOString(),estado:"pendiente"};
+    const e={usuario:USR(),lote,ts:new Date().toISOString(),estado:"pendiente",...(intentado?{intentado:true}:{})};
     try{e.n=await IDB.add(e)}catch{const er=new Error("sin conexión");er.code="offline";er.msg="Sin internet, y este equipo no puede guardar en espera. Intenta de nuevo cuando vuelva la conexión.";throw er}
     cola.push(e);reconstruir();notificar();pintarEstado();
   }
@@ -206,7 +236,7 @@
       if(e.code!=="offline")throw e;
       fueraDeLinea();
       if(red){e.msg="Sin internet: este cambio necesita conexión.";throw e}
-      await encolar(lote,fundible);avisoGuardado();return null;
+      await encolar(lote,fundible,true);avisoGuardado();return null;   // se alcanzó a enviar: pudo haber llegado, así que conserva su clave y sus datos
     }
   }
 
@@ -272,14 +302,24 @@
     catch(e){if(e.code==="offline"){fueraDeLinea();e.msg="Convertir una cotización en venta necesita internet.";}throw e}
     confirmarDocs(r.documentos||[]);return r;
   }
-  const db={convertirCotizacion,atomic,get enTransaccion(){return !!transaccion},doc(p){const a=p.split("/");return docRef(a.slice(0,-1).join("/"),a[a.length-1])},collection:p=>colRef(p)};
+  async function quitarVenta(datos){
+    let r;try{r=await api("/quitar-venta",{method:"POST",body:JSON.stringify(datos)},false,40000)}
+    catch(e){if(e.code==="offline"){fueraDeLinea();e.msg="Quitar una venta necesita internet."}throw e}
+    confirmarDocs(r.documentos||[]);return r;
+  }
+  const db={convertirCotizacion,quitarVenta,atomic,get enTransaccion(){return !!transaccion},doc(p){const a=p.split("/");return docRef(a.slice(0,-1).join("/"),a[a.length-1])},collection:p=>colRef(p)};
 
   /* ===================== Indicador y panel de "sin internet" ===================== */
   const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-  const NOM_COL={egresos:"Egreso",ingresos:"Ingreso",traslados:"Traslado",inversion:"Aporte de socio",ventas:"Venta",compras:"Factura de compra",terceros:"Tercero",cuentas:"Cuenta",items:"Producto o servicio",notasdoc:"Nota",asientos:"Comprobante contable",nominas:"Nómina",maquinaria:"Equipo",bodega:"Bodega",cotizaciones:"Cotización",proveedores:"Proveedor",ordenes:"Orden de trabajo",personal:"Empleado",archivos:"Foto o archivo",archivos_img:"Foto",retazos:"Retazo",caja:"Caja",chatarra:"Chatarra",auditoria:"Auditoría"};
+  const NOM_COL={egresos:"Egreso",ingresos:"Ingreso",traslados:"Traslado",inversion:"Aporte de socio",ventas:"Venta",compras:"Factura de compra",terceros:"Tercero",cuentas:"Cuenta",items:"Producto o servicio",notasdoc:"Nota",asientos:"Comprobante contable",nominas:"Nómina",maquinaria:"Equipo",bodega:"Bodega",cotizaciones:"Cotización",proveedores:"Proveedor",ordenes:"Orden de trabajo",horas:"Horas y pagos",personal:"Empleado",archivos:"Foto o archivo",archivos_img:"Foto",retazos:"Retazo",caja:"Caja",chatarra:"Chatarra",auditoria:"Auditoría"};
   // lo principal de un registro en espera (en un lote, el primer documento que no sea configuración)
   const principal=e=>{const L=opsDe(e),o=L.find(x=>x.col!=="config")||L[0]||{};return {col:o.col,borra:o.data===null,body:o.data||{},mas:L.length-1}};
-  const resumen=e=>{const b=principal(e).body,v=+b.valor||+b.total||0;return [b.concepto,b.nota,b.cliente||b.tercero||b.proveedor||b.nombre||b.socio,v?"$ "+Math.round(v).toLocaleString("es-CO"):""].filter(x=>x&&typeof x==="string").join(" · ").slice(0,90)};
+  const resumen=e=>{const b=principal(e).body,v=+b.valor||+b.total||0;return [b.concepto,b.nota,typeof b.cliente==="object"?String(b.cliente?.nombre||"").trim():b.cliente||b.tercero||b.proveedor||b.nombre||b.socio,v?"$ "+Math.round(v).toLocaleString("es-CO"):""].filter(x=>x&&typeof x==="string").join(" · ").slice(0,90)};
+  // número del documento y, en una cotización, el producto: para saber a cuál pertenece
+  const cual=e=>{const {col,body}=principal(e),o=opsDe(e).find(x=>x.col===col)||{},g=enBase(o)||{},num=body.numero||body.num||body.cod||g.numero||g.num||"";return [num,col==="cotizaciones"?String(body.producto||g.producto||"").trim():""].filter(x=>x&&typeof x!=="object").join(" · ")};
+  // qué pasa si se descarta
+  const consejo=e=>{if(principal(e).col!=="cotizaciones")return "";const o=opsDe(e)[0]||{},g=enBase(o),v=g&&"$ "+Math.round(+g.total||0).toLocaleString("es-CO");
+    return !g?"Esta cotización no está en el sistema.":superada(e)?`Ya hay una versión más nueva guardada (${v}). Puedes descartar esta.`:`En el sistema está guardada por ${v}. Compárala antes de descartar: lo de aquí es más nuevo.`};
   const hora=t=>{try{return new Date(t).toLocaleString("es-CO",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})}catch{return ""}};
   function fueraDeLinea(){if(!sinInternet){sinInternet=true}pintarEstado()}
   function enLinea(){sinInternet=false;ultimoOk=Date.now();desdeCopia=0;pintarEstado()}
@@ -296,19 +336,19 @@
   function pintarPanel(){
     const d=document.getElementById("vye-panel");if(!d)return;
     const P=pendientes(),F=fallidos();
-    const fila=(e,fall)=>`<div style="padding:8px 0;border-top:1px solid #e3e6ea"><div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(NOM_COL[principal(e).col]||principal(e).col||"Registro")}${principal(e).borra?" (borrar)":""}${principal(e).mas?` y ${principal(e).mas} documento${principal(e).mas>1?"s":""} más (se suben juntos)`:""}</b><span style="color:#667;font-size:12px">${esc(hora(e.ts))}</span></div><div style="color:#444;font-size:13px">${esc(resumen(e))||"&nbsp;"}</div>${fall?`<div style="color:#b3261e;font-size:13px;margin-top:2px">${esc(e.error||"")}</div><button data-vp="descartar" data-n="${e.n}" style="margin-top:4px;font:inherit;font-size:12px;padding:3px 10px;border:1px solid #c7cdd4;border-radius:6px;background:#fff;cursor:pointer">Descartar</button>`:""}</div>`;
+    const fila=(e,fall)=>`<div style="padding:8px 0;border-top:1px solid #e3e6ea"><div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(NOM_COL[principal(e).col]||principal(e).col||"Registro")}${cual(e)?" "+esc(cual(e)):""}${principal(e).borra?" (borrar)":""}${principal(e).mas?` y ${principal(e).mas} documento${principal(e).mas>1?"s":""} más (se suben juntos)`:""}</b><span style="color:#667;font-size:12px">${esc(hora(e.ts))}</span></div><div style="color:#444;font-size:13px">${esc(resumen(e))||"&nbsp;"}</div>${fall?`<div style="color:#b3261e;font-size:13px;margin-top:2px">${esc(/ya se usó con otros datos/.test(e.error||"")?"Esta versión se envió dos veces con datos distintos.":e.error||"")}</div>${consejo(e)?`<div style="color:#444;font-size:13px;margin-top:2px">${esc(consejo(e))}</div>`:""}<button data-vp="descartar" data-n="${e.n}" style="margin-top:4px;font:inherit;font-size:12px;padding:3px 10px;border:1px solid #c7cdd4;border-radius:6px;background:#fff;cursor:pointer">Descartar</button>`:""}</div>`;
     d.innerHTML=`<div style="width:min(560px,100%);max-height:88vh;overflow:auto;background:#fff;border-radius:14px;padding:18px;font:14px system-ui,sans-serif;color:#1f2326;box-shadow:0 20px 60px rgba(0,0,0,.35)">
       <div style="display:flex;justify-content:space-between;align-items:start;gap:8px"><div><h2 style="margin:0 0 4px;font-size:18px">${sinInternet?"Sin conexión a internet":"Registros por subir"}</h2>
       <div style="color:#556;font-size:13px">${sinInternet?`Puedes seguir registrando: todo queda guardado en este equipo y se sube solo cuando vuelva el internet. ${desdeCopia?"Los datos que ves son de la última vez que hubo conexión ("+esc(hora(desdeCopia))+").":""}`:"Se suben en el mismo orden en que se registraron."}</div></div><button data-vp="cerrar" style="border:0;background:none;font-size:22px;line-height:1;cursor:pointer" aria-label="Cerrar">×</button></div>
       ${P.length?`<h3 style="margin:14px 0 2px;font-size:14px">Por subir (${P.length})</h3>${P.map(e=>fila(e,false)).join("")}`:""}
-      ${F.length?`<h3 style="margin:14px 0 2px;font-size:14px;color:#b3261e">No se pudieron subir (${F.length})</h3><div style="color:#556;font-size:13px">El servidor los rechazó. Anota lo que dicen y avisa al contador; si ya no hacen falta, descártalos.</div>${F.map(e=>fila(e,true)).join("")}`:""}
+      ${F.length?`<h3 style="margin:14px 0 2px;font-size:14px;color:#b3261e">No se pudieron subir (${F.length})</h3><div style="color:#556;font-size:13px">No se guardaron en el sistema. Revisa cada uno: si ya no hace falta, descártalo.</div>${F.map(e=>fila(e,true)).join("")}`:""}
       ${!P.length&&!F.length?`<p style="color:#556">No hay nada pendiente.</p>`:""}
       <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button data-vp="reintentar" style="font:inherit;padding:8px 16px;border:0;border-radius:8px;background:#0d6b73;color:#fff;cursor:pointer">Reintentar ahora</button></div></div>`;
   }
   document.addEventListener("click",async e=>{const b=e.target.closest("[data-vp]");if(!b)return;const a=b.dataset.vp;
     if(a==="cerrar")document.getElementById("vye-panel")?.remove();
     if(a==="reintentar"){b.textContent="Reintentando…";await refrescar();pintarPanel()}
-    if(a==="descartar"){const x=cola.find(y=>String(y.n)===b.dataset.n);if(x&&confirm("¿Descartar este registro? Se pierde: no se sube."))await quitar(x),reconstruir(),notificar(),pintarPanel(),pintarEstado()}
+    if(a==="descartar"){const x=cola.find(y=>String(y.n)===b.dataset.n);if(x&&confirm("¿Descartar "+(NOM_COL[principal(x).col]||"este registro").toLowerCase()+(cual(x)?" "+cual(x):"")+"?\n\n"+(superada(x)?"En el sistema ya hay una versión más nueva: no se pierde nada.":"Esta versión no se sube y se pierde. Lo que ya está guardado en el sistema no cambia.")))await quitar(x),reconstruir(),notificar(),pintarPanel(),pintarEstado()}
   });
   // el service worker guarda la página nueva en segundo plano; aquí se avisa para que se recargue cuando la persona quiera
   function avisarVersionNueva(){
@@ -443,24 +483,42 @@
   // service worker para poder instalar la app con ícono en el escritorio
   if("serviceWorker" in navigator)addEventListener("load",()=>navigator.serviceWorker.register("/sw.js").then(()=>navigator.serviceWorker.ready).then(async reg=>{
     // si por algún motivo la página aún no quedó guardada en este equipo, se le pide al service worker que la guarde
-    try{const c=await caches.open("tekalum-v4");if(!(await c.match("/shell")))reg.active?.postMessage("guardar-pagina")}catch{}
+    try{const c=await caches.open("tekalum-v5");if(!(await c.match("/shell")))reg.active?.postMessage("guardar-pagina")}catch{}
     setTimeout(avisarListo,4000);
   }).catch(()=>{}));
+  // ¿hay una versión publicada más nueva que esta? Se pregunta al abrir, al volver a la ventana y cada minuto (son 12 letras).
+  // Recién abierta y sin haber tocado nada, se actualiza sola; si ya están trabajando, sale el aviso con el botón.
+  const abierta=Date.now();let tocada=false,ultRev=0;
+  for(const t of ["pointerdown","keydown"])addEventListener(t,()=>{tocada=true},{once:true,capture:true});
+  async function revisarVersion(){
+    if(Date.now()-ultRev<30e3||!navigator.onLine)return;ultRev=Date.now();
+    try{
+      const r=await fetch("/version.txt",{cache:"no-store"}),v=r.ok?(await r.text()).trim():"";
+      if(!/^[0-9a-f]{12}$/.test(v)||v===window.VYE_VERSION)return;
+      const p=await fetch("/?v="+v,{cache:"no-store"});if(!p.ok)return;
+      const html=await p.text();if(!html.includes('VYE_VERSION="'+v+'"'))return; // todavía se está publicando
+      await (await caches.open("tekalum-v5")).put("/shell",new Response(html,{headers:{"content-type":"text/html; charset=utf-8"}}));
+      if(!tocada&&Date.now()-abierta<15e3&&sessionStorage.getItem("vye-act")!==v){sessionStorage.setItem("vye-act",v);location.reload()}else avisarVersionNueva();
+    }catch{}
+  }
+  addEventListener("load",()=>setTimeout(revisarVersion,300));
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden)revisarVersion()});
+  setInterval(()=>{if(!document.hidden)revisarVersion()},60e3);
   // una sola vez por equipo y usuario: avisa que ya se puede trabajar sin internet (página y datos guardados)
   let intentosListo=0;
   async function avisarListo(){
     try{
       if(LS.get("vye-listo-"+USR()))return;
-      const pag=await (await caches.open("tekalum-v4")).match("/shell"),snap=await IDB.get("snap:"+USR());
+      const pag=await (await caches.open("tekalum-v5")).match("/shell"),snap=await IDB.get("snap:"+USR());
       if(pag&&snap&&snap.base){LS.set("vye-listo-"+USR(),"1");window.toast&&window.toast("Este equipo ya quedó listo para trabajar aunque se caiga el internet.")}
       else if(++intentosListo<6)setTimeout(avisarListo,8000);
     }catch{}
   }
-  window.VYE_LISTO=async()=>{try{const pag=await (await caches.open("tekalum-v4")).match("/shell"),snap=await IDB.get("snap:"+USR());return {pagina:!!pag,datos:!!(snap&&snap.base)}}catch{return {pagina:false,datos:false}}};
-  // cada 15 s se pregunta si hay cambios; si nadie toca el sistema en 3 minutos, solo cada minuto (al volver a usarlo se actualiza al instante)
+  window.VYE_LISTO=async()=>{try{const pag=await (await caches.open("tekalum-v5")).match("/shell"),snap=await IDB.get("snap:"+USR());return {pagina:!!pag,datos:!!(snap&&snap.base)}}catch{return {pagina:false,datos:false}}};
+  // cada 5 s se pregunta si hay cambios; si nadie toca el sistema en 3 minutos, solo cada minuto (al volver a usarlo se actualiza al instante)
   let ultimaAccion=Date.now(),tic=0;
   const acc=()=>{const inactivo=Date.now()-ultimaAccion>180000;ultimaAccion=Date.now();if(inactivo)refrescar()};
   for(const ev of ["pointerdown","keydown","touchstart","wheel"])addEventListener(ev,acc,{passive:true,capture:true});
-  setInterval(()=>{if(document.visibilityState!=="visible")return;tic++;if(Date.now()-ultimaAccion>180000&&tic%4)return;refrescar()},15000);
+  setInterval(()=>{if(document.visibilityState!=="visible")return;tic++;if(Date.now()-ultimaAccion>180000&&tic%12)return;refrescar()},5000);
   document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")refrescar()});
 })();
