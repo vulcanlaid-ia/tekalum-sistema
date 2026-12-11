@@ -29,6 +29,8 @@ async function leerCont(env) {
   return fila ? JSON.parse(fila.data) : {};
 }
 const ultimoCierre = (CONT) => [...Object.keys(CONT.cierres || {}).filter((m) => CONT.cierres[m]), ...Object.keys(CONT.cierresAnio || {}).filter((y) => CONT.cierresAnio[y]).map((y) => y + "-12")].sort().at(-1);
+// venta interna (CB) creada desde una cotización, sin factura electrónica: se corrige junto con su cotización
+const ventaCorregibleSrv = (v) => !!v && (v.tipoDoc || "CB") === "CB" && v.origen === "cotizacion-aprobada" && (!v.fe || v.fe.estado === "no") && v.estado !== "anulada" && Array.isArray(v.lineas) && v.lineas.length === 1;
 const cerradoCon = (CONT, f) => !!f && !!ultimoCierre(CONT) && mesDe(f) <= ultimoCierre(CONT);
 const fechaValida = (f) => typeof f === "string" && /^\d{4}-\d{2}-\d{2}/.test(f) && !Number.isNaN(Date.parse(f.slice(0, 10) + "T12:00:00Z")) && new Date(f.slice(0, 10) + "T12:00:00Z").toISOString().slice(0, 10) === f.slice(0, 10);
 // mismas fechas relevantes que fechasDoc() del navegador (finanzas-pro2.js), para las colecciones portadas aquí
@@ -310,6 +312,15 @@ async function condicion(env, rol, col, id, previo, data, borrar) {
       if (!aux) return msgFin(rol);
       if (borrar) return previo.estado === "borrador" ? null : msgFijo(rol);
       if (previo.estado === "borrador") return data.estado === "anulada" ? msgFijo(rol) : null;   // un borrador se puede completar y contabilizar
+      if (cam.length && cam.every((k) => ["cliente", "clienteNit", "lineas"].includes(k)) && cam.includes("lineas") && ventaCorregibleSrv(previo)) {
+        const L0 = previo.lineas[0], L1 = data.lineas?.[0];
+        if (data.lineas.length !== 1 || Object.keys(L1 || {}).some((k) => k !== "pu" && canon(L0[k]) !== canon(L1[k])) || !(+L1.pu > 0)) return msgFijo(rol);
+        const fc = await env.DB.prepare("SELECT data FROM docs WHERE col = 'cotizaciones' AND id = ?1").bind(previo.cotId || "").first();
+        if (!fc || JSON.parse(fc.data).conversionVentaId !== id) return msgFijo(rol);
+        const { results } = await env.DB.prepare("SELECT data FROM docs WHERE col = 'ingresos' AND json_extract(data, '$.ventaId') = ?1").bind(id).all();
+        const abonado = results.map((r) => JSON.parse(r.data)).filter((i) => !i.anulado && i.estado !== "anulado").reduce((t, i) => t + (+i.valor || 0), 0);
+        return +L1.pu < abonado ? "El nuevo total es menor que lo que el cliente ya abonó." : null;
+      }
       if (cam.length && cam.every((k) => ["cliente", "clienteNit"].includes(k))) return null;      // corregir el nombre o NIT del cliente (viene de la cotización)
       return cam.length ? msgFijo(rol) : null;                                                    // lo contabilizado no se toca (anular es del contador)
     case "compras": {
@@ -663,7 +674,17 @@ async function escribirLote(request, env, sesion, operaciones, clave, intento = 
     error = await revisarCierreServidor(env, col, data, previo);
     if (error) throw fallo(error);
     if (col === "cotizaciones" && previo?.conversionVentaId && !sesion.quitarVenta) {
-      if (!data || ["subtotal", "descuento", "items", "lineas", "costos", "conversionVentaId"].some((k) => canon(previo[k]) !== canon(data[k])))
+      const vid = previo.conversionVentaId, opV = operaciones.find((o) => o.col === "ventas" && o.id === vid && o.data);
+      const filaV = opV && (await env.DB.prepare("SELECT data FROM docs WHERE col = 'ventas' AND id = ?1").bind(vid).first());
+      const vPrev = filaV ? JSON.parse(filaV.data) : null;
+      const corrige = !!(data && vPrev && ventaCorregibleSrv(vPrev) && !cerradoCon(CONT, vPrev.f) && canon(previo.conversionVentaId) === canon(data.conversionVentaId)
+        && Math.round(+opV.data.lineas?.[0]?.pu) === Math.round(+data.total));
+      if (corrige) {
+        const { results } = await env.DB.prepare("SELECT data FROM docs WHERE col = 'ingresos' AND json_extract(data, '$.ventaId') = ?1").bind(vid).all();
+        const abonado = results.map((r) => JSON.parse(r.data)).filter((i) => !i.anulado && i.estado !== "anulado").reduce((t, i) => t + (+i.valor || 0), 0);
+        if (+data.total < abonado) throw fallo("El nuevo total es menor que lo que el cliente ya abonó. Revise los valores o pida al contador una nota.");
+      }
+      if (!corrige && (!data || ["subtotal", "descuento", "items", "lineas", "costos", "conversionVentaId"].some((k) => canon(previo[k]) !== canon(data[k]))))
         throw fallo("La cotización ya tiene documento de venta: sus valores no se cambian. Guarda los cambios como una cotización nueva o pide al contador una nota.");
       if (canon(previo.f_instalada) !== canon(data.f_instalada) && (cerradoCon(CONT, diaColombia(previo.f_instalada)) || cerradoCon(CONT, diaColombia(data.f_instalada))))
         throw fallo("La entrega afecta un período cerrado. Pide al contador que lo reabra.");

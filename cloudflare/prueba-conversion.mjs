@@ -51,4 +51,29 @@ await caso('con pagos no se quita',async()=>{assert.equal((await quitar('parcial
 await caso('auxiliar y taller no quitan ventas',async()=>{q('quien');await convertir('quien',{recibido:0});assert.equal((await quitar('quien','taller')).status,403);assert.equal((await quitar('quien','auxiliar')).status,403);assert.equal((await quitar('quien','admin')).status,200)});
 await caso('entregada o con material despachado no se quita; una orden pendiente se anula',async()=>{q('entregada');await convertir('entregada',{recibido:0});q('entregada',{...leer('cotizaciones','entregada'),estado:'instalada'});assert.equal((await quitar('entregada')).status,403);q('ot');await convertir('ot',{recibido:0});seed('ordenes','o1',{cotId:'ot',estado:'despachada',despachos:[{}]});assert.equal((await quitar('ot')).status,403);seed('ordenes','o1',{cotId:'ot',estado:'pendiente'});assert.equal((await quitar('ot')).status,200);assert.equal(leer('ordenes','o1').estado,'anulada')});
 await caso('cierre impide convertir documentos históricos',async()=>{q('cerrado');seed('config','contable',{inicio:'2026-01-01',cierres:{'2026-11':true}});assert.equal((await convertir('cerrado')).status,403);assert.equal(leer('ventas','cot-cerrado'),null)});
+await caso('corregir cotización vendida (CB) cambia la misma y el total de la venta',async()=>{
+  seed('config','contable',{inicio:'2026-01-01',cierres:{},trib:{iva:'no_responsable'},numAsig:{}});q('corr');assert.equal((await convertir('corr',{recibido:600000,autorizaInicio:false})).status,200);
+  const c=leer('cotizaciones','corr'),v=leer('ventas','cot-corr');
+  const c2={...c,subtotal:1200000,total:1200000,lineas:[{desc:'x',cant:'1',pu:'1200000'}]},v2={...v,lineas:[{...v.lineas[0],pu:1200000}]};
+  // sin la venta en el lote: se rechaza
+  assert.equal((await lote([op('cotizaciones','corr',c2)],undefined,'admin')).status,403);
+  // con la venta pero otro total: se rechaza
+  assert.equal((await lote([op('cotizaciones','corr',c2),op('ventas','cot-corr',{...v,lineas:[{...v.lineas[0],pu:999}]})],undefined,'admin')).status,403);
+  const r=await lote([op('cotizaciones','corr',c2),op('ventas','cot-corr',v2)],undefined,'admin');assert.equal(r.status,200,JSON.stringify(r.body));
+  assert.equal(leer('ventas','cot-corr').lineas[0].pu,1200000);assert.equal(leer('ventas','cot-corr').num,v.num);assert.equal(leer('cotizaciones','corr').subtotal,1200000);
+  // bajar por debajo de lo abonado: se rechaza
+  const c3={...c2,subtotal:500000,total:500000},v3={...v2,lineas:[{...v2.lineas[0],pu:500000}]};
+  assert.notEqual((await lote([op('cotizaciones','corr',c3),op('ventas','cot-corr',v3)],undefined,'admin')).status,200);
+  // con factura electrónica no se corrige
+  seed('ventas','cot-corr',{...leer('ventas','cot-corr'),tipoDoc:'FV'});
+  const v4={...leer('ventas','cot-corr'),lineas:[{...v2.lineas[0],pu:1300000}]};
+  assert.notEqual((await lote([op('cotizaciones','corr',{...c2,total:1300000,subtotal:1300000}),op('ventas','cot-corr',v4)],undefined,'admin')).status,200);
+});
+await caso('auxiliar también corrige una vendida interna',async()=>{
+  q('corr2');assert.equal((await convertir('corr2',{recibido:600000,autorizaInicio:false})).status,200);
+  const c=leer('cotizaciones','corr2'),v=leer('ventas','cot-corr2');
+  const r=await lote([op('cotizaciones','corr2',{...c,subtotal:1100000,total:1100000}),op('ventas','cot-corr2',{...v,lineas:[{...v.lineas[0],pu:1100000}]})],undefined,'auxiliar');
+  assert.equal(r.status,200,JSON.stringify(r.body));
+  assert.notEqual((await lote([op('ventas','cot-corr2',{...leer('ventas','cot-corr2'),lineas:[{...v.lineas[0],pu:5}]})],undefined,'auxiliar')).status,200);
+});
 console.log(`Conversión de cotizaciones: ${pasaron} casos pasaron.`);

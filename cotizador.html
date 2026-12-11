@@ -2800,6 +2800,10 @@ function guardarDraftLocal(){try{localStorage.setItem(LS_DRAFT,JSON.stringify(dr
 
 // Una cotización que ya pasó a venta conserva sus valores: si solo cambian las notas o la entrega se guarda con los precios
 // que tenía; si cambian cliente, ítems, conceptos o descuento, lo armado se guarda como una cotización NUEVA con su número.
+const ventaDe=q=>(store.ventas||[]).find(v=>v.id===q?.conversionVentaId);
+const abonadoVenta=v=>(store.ingresos||[]).filter(i=>i.ventaId===v.id&&i.estado!=="anulado"&&!i.anulado).reduce((s,i)=>s+(+i.valor||0),0);
+// una venta interna (CB, sin factura electrónica) que vino de la cotización se corrige junto con ella
+const ventaCorregible=q=>{const v=ventaDe(q);return !!v&&(v.tipoDoc||"CB")==="CB"&&v.origen==="cotizacion-aprobada"&&(!v.fe||v.fe.estado==="no")&&v.estado!=="anulada"&&(v.lineas||[]).length===1&&!(typeof mesCerrado==="function"&&CONT&&mesCerrado(v.f))};
 const yaVenta=q=>q?.id?(quotes.find(x=>x.id===q.id&&x.conversionVentaId)||(q.conversionVentaId?q:null)):null;
 const valoresCot=q=>JSON.stringify([(q.items||[]).map(({precioUnit,...it})=>it),lineasDe(q).map(l=>[l.desc,l.cant,l.pu,l.unidad||""]),+q.descuento||0,q.flete?fleteDe(q).valor:0,q.costos?.on?CAMPOS_COT.map(c=>numMano(q.costos[c])).concat(lineasDe(q).map(tipoLinea)):0]);
 /* ---------- Una cotización a medias no se pierde: al salir de la pantalla queda guardada como borrador ---------- */
@@ -2906,7 +2910,7 @@ async function autoguardar(){
   const d=draft;if(!sinGuardar(d))return true;
   if(modo==="compartido"&&!cotsCargadas){toast("Esta cotización aún no se ha guardado. Sigue en Nueva cotización, en este equipo.");return false}
   const q0=d.id&&quotes.find(x=>x.id===d.id),firme=q0&&(yaVenta(d)||(q0.estado||"borrador")!=="borrador");
-  if(firme&&!confirm(q0.numero+" tiene cambios sin guardar.\n\nAceptar: "+(yaVenta(d)?(valoresCot(yaVenta(d))!==valoresCot(d)?"guardarlos como una cotización nueva (la original ya es una venta y sus valores no cambian).":"guardar los cambios en la misma cotización."):"guardar los cambios.")+"\nCancelar: salir sin guardar. Lo que escribiste sigue en Nueva cotización, en este equipo."))return false;
+  if(firme&&!confirm(q0.numero+" tiene cambios sin guardar.\n\nAceptar: "+(yaVenta(d)?(valoresCot(yaVenta(d))!==valoresCot(d)&&!ventaCorregible(yaVenta(d))?"guardarlos como una cotización nueva (la original ya es una venta y sus valores no cambian).":"guardar los cambios en la misma cotización."):"guardar los cambios.")+"\nCancelar: salir sin guardar. Lo que escribiste sigue en Nueva cotización, en este equipo."))return false;
   if(!d.id&&modo==="compartido")d.id=db.collection("cotizaciones").doc().id; // así un segundo guardado nunca la duplica
   if(!firme)d.estado="borrador";
   const copia=clone(d);copia.lineas&&(copia.lineas=conceptosDe(copia));if(copia.lineas&&!copia.lineas.length)delete copia.lineas;
@@ -2936,7 +2940,7 @@ async function guardarCotizacion0(q){
     }else{const g=quotes.find(x=>x.id===q.id);for(const k of ["vistaCliente","ultimaVista","vistas","respuestaCliente","envio","f_enviada","f_vista"])if(g?.[k]!==undefined)q[k]=clone(g[k])} // lo que hizo el cliente en el enlace
   }
   if(q.costos){if(!costosDe(q))delete q.costos;else q.costos.t ||= tarifasCot()}
-  const venta=yaVenta(q),quieta=!!venta&&valoresCot(venta)===valoresCot(q);
+  const venta0=yaVenta(q),corrige=!!venta0&&valoresCot(venta0)!==valoresCot(q)&&ventaCorregible(venta0),venta=corrige?null:venta0,quieta=!!venta&&valoresCot(venta)===valoresCot(q);
   if(q.flete){const f=fleteDe(q);q.flete={modo:f.modo,valor:f.valor,...(f.quien?{quien:f.quien}:{})}}
   if(venta&&!quieta){
     for(const k of Object.keys(q))if(/^f_/.test(k)||/^_/.test(k)||["id","conversionVentaId","condicionesPago","creada","creadaPor","envio","token","vistaCliente","ultimaVista","vistas","respuestaCliente"].includes(k))delete q[k];
@@ -2954,9 +2958,15 @@ async function guardarCotizacion0(q){
   if(!q.creada){q.creada=q.actualizada;if(myId)q.creadaPor=myId}
   // si ya es venta y solo cambió el cliente (nombre, NIT…), se corrige la misma cotización y el nombre en Finanzas
   const cliVenta=venta&&quieta?(()=>{const v=(store.ventas||[]).find(x=>x.id===venta.conversionVentaId),n=String(q.cliente?.nombre||"").trim(),t=String(q.cliente?.nit||"").trim();return v&&(String(v.cliente||"").trim()!==n||String(v.clienteNit||"")!==t)?{...v,cliente:n,clienteNit:t}:null})():null;
+  // ya vendida pero interna: se corrige la misma cotización y la venta en Finanzas toma el nuevo total
+  let vCorr=null;
+  if(corrige){const v=ventaDe(venta0),ab=abonadoVenta(v);
+    if(q.total<ab)throw Object.assign(new Error(""),{msg:"El nuevo total ("+cop(q.total)+") es menor que lo que el cliente ya abonó ("+cop(ab)+"). Revise los valores o pida al contador una nota."});
+    vCorr={...v,lineas:[{...v.lineas[0],pu:q.total}],cliente:String(q.cliente?.nombre||"").trim(),clienteNit:String(q.cliente?.nit||"").trim()};}
   const {id,...body}=q;
   if(modo==="compartido"){
     const ref=id?db.doc("cotizaciones/"+id):db.collection("cotizaciones").doc();
+    if(vCorr){const {id:vid,...vb}=vCorr;await atomico(async()=>{await ref.set(JSON.parse(JSON.stringify(body)));await guardarDoc("ventas",vid,vb)});return ref.id}
     await ref.set(JSON.parse(JSON.stringify(body)));
     if(cliVenta){const {id:vid,...vb}=cliVenta;await guardarDoc("ventas",vid,vb).catch(e=>toast("La cotización se guardó, pero el cliente en Finanzas no cambió: "+(e.msg||e.message||"")))}
     return ref.id;
@@ -3523,7 +3533,7 @@ function vNueva(){
     <div class="fields" style="margin:0;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))"><label class="f">Quién revisa<input data-simk="simPor" value="${esc(draft.simPor||"")}"></label><label class="f">Nota (opcional)<input data-simk="simNota" value="${esc(draft.simNota||"")}" placeholder="Ej. En baños no se usa empaque"></label></div>
     <div class="sim-estado" id="sim-estado"></div></div>`:""}
   ${!sim&&soloMiraCot()?`<div class="notice ojo" id="cot-solo-mira"><b>Con este usuario no se pueden guardar cotizaciones.</b> Tu rol solo permite consultarlas. Para guardar, entra con un usuario de gestión, auxiliar o administrador.</div>`:""}
-  ${!sim&&yaVenta(draft)?`<div class="notice ojo" id="cot-ya-venta"><b>${esc(yaVenta(draft).numero)} ya se convirtió en venta</b>, así que sus valores no se cambian. Si modificas el cliente, los productos o los precios, al guardar se crea una <b>cotización nueva</b> con su propio número. <button class="btn small" data-act="descartar" style="margin-left:6px">Empezar una en blanco</button></div>`:""}
+  ${!sim&&yaVenta(draft)?`<div class="notice ojo" id="cot-ya-venta"><b>${esc(yaVenta(draft).numero)} ya se convirtió en venta</b>. ${ventaCorregible(yaVenta(draft))?"Si cambias productos o precios, al guardar se corrige esta misma cotización y el total de la venta en Finanzas. Lo abonado se mantiene y el saldo se recalcula.":"Como ya tiene factura o el mes está cerrado, sus valores no se cambian: al guardar se crea una <b>cotización nueva</b> con su propio número."} <button class="btn small" data-act="descartar" style="margin-left:6px">Empezar una en blanco</button></div>`:""}
   ${!sim&&draft.id&&versionNueva()&&sinGuardar()?`<div class="notice ojo" id="cot-version">${textoVersion(versionNueva())}</div>`:""}
   <div class="panel"><h2>Cliente y obra</h2><div class="fields" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));margin:0">
     <label class="f">Nombre o empresa${sim?" (opcional)":""}<input id="c-nombre" data-cli="nombre" value="${esc(draft.cliente.nombre)}" placeholder="Ej. Constructora Altamira"></label>
