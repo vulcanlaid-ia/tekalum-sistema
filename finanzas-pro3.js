@@ -38,7 +38,7 @@ Object.assign(PUC_BASE,{"2505":"Salarios por pagar","237005":"Aportes a EPS (sal
 PUC_BASE["510568"]="Aportes a ARL (administración)";PUC_BASE["720568"]="Aportes a ARL (taller)";PUC_BASE["510530"]="Cesantías (administración)";PUC_BASE["720530"]="Cesantías (taller)";
 TIPOS_COMP.NM="Liquidación de nómina";
 // préstamos o anticipos de sueldo a empleados: se registran como egreso y se descuentan en la nómina
-if(!CAT_EGRESO.some(c=>c[0]==="prestamoEmp"))CAT_EGRESO.splice(CAT_EGRESO.length-1,0,["prestamoEmp","Préstamo o anticipo de sueldo a un empleado (se descuenta en la nómina)","variable","capital","136525","Préstamos y anticipos a trabajadores"]);
+if(!CAT_EGRESO.some(c=>c[0]==="prestamoEmp"))CAT_EGRESO.splice(CAT_EGRESO.length-1,0,["prestamoEmp","Préstamo a un empleado u obrero (nos lo devuelve o se le descuenta)","variable","capital","136525","Préstamos y anticipos a trabajadores"]);
 
 /* ======================= fechas y periodos ======================= */
 const ultDia=f=>finMes(S_(f).slice(0,7))===S_(f).slice(0,10);

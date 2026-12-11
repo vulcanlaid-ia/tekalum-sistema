@@ -5786,6 +5786,8 @@ const CAT_EGRESO=[
   ["segSocial","Beneficios a empleados del taller · seguridad social (salud, pensión, ARL)","fijo","manoObra","720568","Mano de obra directa · aportes a seguridad social"],
   ["prestaciones","Beneficios a empleados del taller · prestaciones sociales (cesantías, prima, vacaciones)","fijo","manoObra","720530","Mano de obra directa · prestaciones sociales"],
   ["bonos","Beneficios a empleados del taller · bonos de producción","variable","manoObra","720548","Mano de obra directa · bonificaciones"],
+  ["jornales","Pago a obreros nuestros por horas u obra","variable","manoObra","720512","Mano de obra directa · jornales (por horas u obra)"],
+  ["obreroExterno","Pago a obreros externos contratados (por obra o por días)","variable","manoObra","73","Costos indirectos · mano de obra contratada por fuera (el contador asigna la subcuenta)"],
   ["consumibles","Consumibles (discos, soldadura, lijas, silicona)","variable","taller","73","Costos indirectos · materiales indirectos"],
   ["transporte","Transporte y fletes de obra","variable","taller","73","Costos indirectos · transporte"],
   ["mantenimiento","Mantenimiento de máquinas y equipos","variable","taller","73","Costos indirectos · mantenimiento"],
@@ -5815,7 +5817,7 @@ const CAT_EGRESO=[
   ["pagoPrestamo","Pago de capital de un préstamo","variable","capital","2105","Obligaciones financieras"],
   ["retiro","Retiro del propietario o pago a socios","variable","capital","3130","Capital (retiros del propietario)"],
   ["otros","Otros gastos","variable","admin","5195","Diversos"]];
-const GRUPOS_EG={materiales:"Materiales para obras",manoObra:"Beneficios a empleados del taller",taller:"Gastos del taller",admin:"Administración y beneficios a empleados de oficina",ventas:"Ventas y publicidad",bancos:"Bancos e intereses",activo:"Compra de activos fijos (no es gasto)",capital:"Préstamos y socios (no es gasto)"};
+const GRUPOS_EG={materiales:"Materiales para obras",manoObra:"Mano de obra del taller (empleados y obreros)",taller:"Gastos del taller",admin:"Administración y beneficios a empleados de oficina",ventas:"Ventas y publicidad",bancos:"Bancos e intereses",activo:"Compra de activos fijos (no es gasto)",capital:"Préstamos y socios (no es gasto)"};
 const NO_GASTO=["activo","capital"];
 const catEg=k=>CAT_EGRESO.find(c=>c[0]===k)||CAT_EGRESO[CAT_EGRESO.length-1];
 const EG_A_OP={arriendo:"arriendo",servicios:"serviciosPublicos",nominaAdmin:"nominaAdmin"}; // categoría → campo de Costos del taller
@@ -5858,7 +5860,8 @@ function vEgresos(){
         <label class="f">Centro de costo<select id="eg-cc" data-egk="cc">${opcCC(D.cc||"",ccAutoEg(D.cat))}</select></label>
         <label class="f">Tipo<select id="eg-tipo" data-egk="tipo"><option value="fijo" ${D.tipo==="fijo"?"selected":""}>Fijo</option><option value="variable" ${D.tipo==="variable"?"selected":""}>Variable</option></select></label>
         <label class="f full">A quién se pagó (proveedor o persona)<input id="eg-tercero" data-egk="tercero" list="eg-terceros" value="${esc(D.tercero)}" placeholder="Ej. Ferraluminios Galeras"><datalist id="eg-terceros">${[...new Set([...store.proveedores.map(p=>p.nombre),...store.egresos.map(e=>e.tercero)].filter(Boolean))].map(n=>`<option value="${esc(n)}">`).join("")}</datalist></label>
-        ${C[3]==="materiales"||C[3]==="taller"?`<label class="f full">Para qué obra (opcional)<select id="eg-cot" data-egk="cotId"><option value="">Del taller en general</option>${obras.map(q=>`<option value="${esc(q.id)}" ${D.cotId===q.id?"selected":""}>${esc(q.numero)} · ${esc(q.cliente?.nombre||"Sin nombre")}</option>`).join("")}</select></label>`:""}
+        ${C[0]==="prestamoEmp"?`<p class="who full" style="margin:0">Escriba abajo a qué empleado se le prestó. Cuando lo devuelva, regístrelo en Ingresos como <b>Devolución de un préstamo a un empleado</b>. Si es de nómina, se descuenta allá.</p>`:""}
+        ${C[3]==="materiales"||C[3]==="taller"||C[3]==="manoObra"?`<label class="f full">Para qué obra (opcional)<select id="eg-cot" data-egk="cotId"><option value="">Del taller en general</option>${obras.map(q=>`<option value="${esc(q.id)}" ${D.cotId===q.id?"selected":""}>${esc(q.numero)} · ${esc(q.cliente?.nombre||"Sin nombre")}</option>`).join("")}</select></label>`:""}
         <label class="chk full"><input type="checkbox" data-egds="1" ${D.ds?"checked":""}> Se le compró a una persona que no factura (genera documento soporte)</label>
         <label class="f full">Concepto<input id="eg-concepto" data-egk="concepto" value="${esc(D.concepto)}" placeholder="Ej. Recibo de energía octubre"></label>
         <label class="f full">Nota<input id="eg-nota" data-egk="nota" value="${esc(D.nota)}" placeholder="Opcional: número de factura o recibo"></label>
@@ -5904,10 +5907,11 @@ document.addEventListener("click",async e=>{
       if(!egDraft.f){toast("Elige la fecha");return}
       const pag=egDraft.pagado!=="no";if(pag&&store.cuentas.length&&!egDraft.cuenta){toast("Elige de qué cuenta salió el dinero");return}
       const c=catEg(egDraft.cat),old=egDraft.editId?store.egresos.find(x=>x.id===egDraft.editId):null,ex=egDraft.extra||[];
+      if(["prestamoEmp","jornales","obreroExterno"].includes(egDraft.cat)&&!String(egDraft.tercero||"").trim()){toast(egDraft.cat==="prestamoEmp"?"Escriba a qué empleado se le prestó":"Escriba a qué obrero se le pagó");$("#eg-tercero")?.focus();return}
       if(ex.some(x=>!(+x.valor>0))){toast("Escribe el valor de cada gasto de la transacción, o quita el que sobra");return}
       const tx=ex.length?(old?.tx||"tx"+Date.now().toString(36)+uid4()):"";
       if(old&&!pedirMotivo(egDraft.motivoEd))return;
-      try{await atomico(async()=>{const idMain=await guardarDoc("egresos",old?old.id:null,{...(old||{}),tx,cc:egDraft.cc||"",f:egDraft.f,cat:egDraft.cat,tipo:egDraft.tipo,concepto:egDraft.concepto.trim()||c[1],valor:v,nota:egDraft.nota.trim(),tercero:egDraft.tercero.trim(),cotId:["materiales","taller"].includes(c[3])?egDraft.cotId:"",pagado:pag,credito:!pag||!!old?.credito,ds:!!egDraft.ds,cuenta:pag?egDraft.cuenta:"",fPago:pag?(old&&old.pagado!==false&&old.fPago&&old.f===egDraft.f?old.fPago:old?.credito&&old.pagado!==false&&old.fPago?old.fPago:egDraft.f):"",puc:c[4],creado:old?.creado||new Date().toISOString(),por:old?old.por??null:(myId||null),...(old?{editado:new Date().toISOString(),editadoPor:myId||null}:{})});
+      try{await atomico(async()=>{const idMain=await guardarDoc("egresos",old?old.id:null,{...(old||{}),tx,cc:egDraft.cc||"",f:egDraft.f,cat:egDraft.cat,tipo:egDraft.tipo,concepto:egDraft.concepto.trim()||c[1],valor:v,nota:egDraft.nota.trim(),tercero:egDraft.tercero.trim(),cotId:["materiales","taller","manoObra"].includes(c[3])?egDraft.cotId:"",pagado:pag,credito:!pag||!!old?.credito,ds:!!egDraft.ds,cuenta:pag?egDraft.cuenta:"",fPago:pag?(old&&old.pagado!==false&&old.fPago&&old.f===egDraft.f?old.fPago:old?.credito&&old.pagado!==false&&old.fPago?old.fPago:egDraft.f):"",puc:c[4],creado:old?.creado||new Date().toISOString(),por:old?old.por??null:(myId||null),...(old?{editado:new Date().toISOString(),editadoPor:myId||null}:{})});
       const fp=store.egresos.find(y=>y.id===idMain)?.fPago||(pag?egDraft.f:"");
       for(const x of ex){const o=x.id?store.egresos.find(y=>y.id===x.id):null,cx=catEg(x.cat);
         await guardarDoc("egresos",o?o.id:null,{...(o||{}),tx,cc:x.cc||"",f:egDraft.f,cat:x.cat,tipo:cx[2],concepto:String(x.concepto||"").trim()||cx[1],valor:+x.valor,nota:egDraft.nota.trim(),tercero:egDraft.tercero.trim(),cotId:"",pagado:pag,credito:!pag||!!o?.credito||!!old?.credito,ds:!!egDraft.ds,cuenta:pag?egDraft.cuenta:"",fPago:pag?fp:"",puc:cx[4],creado:o?.creado||new Date().toISOString(),por:o?o.por??null:(myId||null),...(o?{editado:new Date().toISOString(),editadoPor:myId||null}:{})})}
@@ -5943,6 +5947,7 @@ const TIPOS_ING=[
   ["honorarios","Honorarios cobrados (diseño, asesoría, interventoría)","4170","Ingresos operacionales · honorarios y servicios",false,false],
   ["prestamo","Préstamo recibido (no es venta)","2105","Obligaciones financieras",false,false],
   ["abonofv","Pago de una factura de venta","130505","Clientes (abono a factura de venta)",false,false],
+  ["devPrestamoEmp","Devolución de un préstamo a un empleado (no es venta)","136525","Préstamos y anticipos a trabajadores",false,false],
   ["otro","Otro ingreso","4295","Ingresos no operacionales · diversos",false,false],
 ];
 const tipoIng=k=>TIPOS_ING.find(t=>t[0]===k)||TIPOS_ING[TIPOS_ING.length-1];
@@ -6143,7 +6148,7 @@ const PUC_BASE={"1":"Activo","11":"Disponible","1105":"Caja","110505":"Caja gene
   "6":"Costos de ventas","7":"Costos de producción","71":"Materia prima","72":"Mano de obra directa","73":"Costos indirectos","7360":"Depreciación de maquinaria (costo indirecto)"};
 Object.assign(PUC_BASE,{"130505":"Clientes nacionales (cuentas por cobrar)","1405":"Materias primas (inventario de materiales)","1516":"Construcciones y edificaciones (estructuras, mezanine)","1540":"Flota y equipo de transporte","421005":"Intereses de cuentas de ahorro",
   "510506":"Sueldos (administración)","510530":"Prestaciones sociales (administración)","510568":"Aportes a seguridad social (administración)","513505":"Aseo y vigilancia","51952501":"Elementos de aseo","51952502":"Elementos de cafetería","519530":"Útiles, papelería y fotocopias","519595":"Otros (activos de menor valor)",
-  "7105":"Materia prima consumida (salidas de bodega)","720506":"Sueldos (taller)","720530":"Prestaciones sociales (taller)","720548":"Bonificaciones (taller)","720568":"Aportes a seguridad social (taller)"});
+  "7105":"Materia prima consumida (salidas de bodega)","720506":"Sueldos (taller)","720512":"Jornales (taller · por horas u obra)","720530":"Prestaciones sociales (taller)","720548":"Bonificaciones (taller)","720568":"Aportes a seguridad social (taller)"});
 Object.assign(PUC_BASE,{"2365":"Retención en la fuente por pagar","236515":"Retención · honorarios","236525":"Retención · servicios","236530":"Retención · arrendamientos","236540":"Retención · compras","2367":"Impuesto a las ventas retenido (ReteIVA)","2368":"Impuesto de industria y comercio retenido (ReteICA)","2408":"Impuesto sobre las ventas por pagar (IVA)","240805":"IVA generado en ventas","240810":"IVA descontable en compras","4175":"Devoluciones en ventas (DB)","5310":"Pérdida en venta y retiro de bienes","4245":"Utilidad en venta de propiedades, planta y equipo","531520":"Impuestos asumidos","1330":"Anticipos y avances a proveedores"});
 const nomCta=c=>CONT.nombres?.[c]||PUC_BASE[c]||PUC_BASE[String(c).slice(0,4)]||PUC_BASE[String(c).slice(0,2)]||"Cuenta "+c;
 // equivalencias: qué cuenta usa cada cosa que registra Carolina (Oswaldo las puede cambiar en Plan de cuentas)

@@ -67,7 +67,7 @@ function formulario(){
   <div class="row" style="margin-top:12px;align-items:center"><button class="btn primary" data-hr="guardar">Guardar</button>${D.id?'<button class="btn ghost" data-hr="cancelar">Cancelar</button>':''}<b id="hr-total">${D.modo==='no'?'':'Se le debe: '+cop(total(D))}</b></div></div>`;
 }
 const pend=pid=>regs().filter(r=>r.pid===pid&&debe(r)),cien=v=>Math.round(v/100)*100;
-const egLibres=()=>{const u=new Set((store.horas||[]).map(r=>r.egId).filter(Boolean));return store.egresos.filter(e=>e.cat==='obrero'&&esReal(e)&&!u.has(e.id)).sort((a,b)=>String(b.f).localeCompare(String(a.f))).slice(0,15)};
+const egLibres=()=>{const u=new Set((store.horas||[]).map(r=>r.egId).filter(Boolean));return store.egresos.filter(e=>['obrero','jornales','obreroExterno'].includes(e.cat)&&esReal(e)&&!u.has(e.id)).sort((a,b)=>String(b.f).localeCompare(String(a.f))).slice(0,15)};
 const sumaP=()=>pend(P.pid).filter(r=>P.ids.has(r.id)).reduce((s,r)=>s+(+r.valor||0),0);
 function terceroDe(pid){const n=normNom(nombrePersona(pid)),e=store.egresos.filter(e=>e.tercero&&normNom(e.tercero).split(' ')[0]===n.split(' ')[0]).sort((a,b)=>String(b.f).localeCompare(String(a.f)))[0];return e?.tercero||nombrePersona(pid)}
 function pago(){
@@ -116,7 +116,7 @@ async function registrarPago(){
   else if(!egLibres().some(e=>e.id===P.eg))throw {msg:'Ese egreso ya se usó en otro pago'};
   const h=L.reduce((s,r)=>s+(+r.horas||0),0),tr=[...new Set(L.map(nomTrab))].join(', ');
   await atomico(async()=>{
-    const eg=P.eg||await guardarDoc('egresos',null,{tx:'',cc:'',f:P.f,cat:'obrero',tipo:'variable',concepto:`Pago ${h?fmtQ(h)+' horas':'por obra'} · ${tr}`.slice(0,300),valor:v,nota:P.nota.trim(),tercero:P.tercero.trim(),cotId:'',pagado:true,credito:false,ds:false,cuenta:P.cuenta,fPago:P.f,puc:catEg('obrero')[4],creado:new Date().toISOString(),por:myId||null});
+    const eg=P.eg||await guardarDoc('egresos',null,{tx:'',cc:'',f:P.f,cat:'jornales',tipo:'variable',concepto:`Pago ${h?fmtQ(h)+' horas':'por obra'} · ${tr}`.slice(0,300),valor:v,nota:P.nota.trim(),tercero:P.tercero.trim(),cotId:'',pagado:true,credito:false,ds:false,cuenta:P.cuenta,fPago:P.f,puc:catEg('obrero')[4],creado:new Date().toISOString(),por:myId||null});
     for(const {id,...r} of L)await guardarDoc('horas',id,{...r,egId:eg});
   });
   P=null;toast('Pago registrado');render();
