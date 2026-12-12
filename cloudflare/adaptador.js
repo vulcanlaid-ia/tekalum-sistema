@@ -495,9 +495,13 @@
     try{
       const r=await fetch("/version.txt",{cache:"no-store"}),v=r.ok?(await r.text()).trim():"";
       if(!/^[0-9a-f]{12}$/.test(v)||v===window.VYE_VERSION)return;
-      const p=await fetch("/?v="+v,{cache:"no-store"});if(!p.ok)return;
-      const html=await p.text();if(!html.includes('VYE_VERSION="'+v+'"'))return; // todavía se está publicando
-      await (await caches.open("tekalum-v5")).put("/shell",new Response(html,{headers:{"content-type":"text/html; charset=utf-8"}}));
+      // si esa versión ya quedó guardada en este equipo, NO se vuelve a bajar (antes se bajaba entera cada minuto mientras el aviso seguía en pantalla)
+      const c=await caches.open("tekalum-v5"),g=await c.match("/shell");
+      if(!(g&&(await g.text()).includes('VYE_VERSION="'+v+'"'))){
+        const p=await fetch("/?v="+v,{cache:"no-store"});if(!p.ok)return;
+        const html=await p.text();if(!html.includes('VYE_VERSION="'+v+'"'))return; // todavía se está publicando
+        await c.put("/shell",new Response(html,{headers:{"content-type":"text/html; charset=utf-8"}}));
+      }
       if(!tocada&&Date.now()-abierta<15e3&&sessionStorage.getItem("vye-act")!==v){sessionStorage.setItem("vye-act",v);location.reload()}else avisarVersionNueva();
     }catch{}
   }
