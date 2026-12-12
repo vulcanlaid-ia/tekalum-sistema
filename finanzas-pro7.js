@@ -5,7 +5,7 @@
 'use strict';
 const EST={pendiente:['Pendiente','st-borrador'],proceso:['En proceso','st-enviada'],resuelta:['Resuelta','st-aprobada'],descartada:['No se hará','st-perdida']};
 const TIPO={error:'Error',mejora:'Mejora'};
-const MAX=5*1024*1024,PARTE=700000,MAX_ADJ=3,DOC_OK=/\.(pdf|docx?|xlsx?|csv|txt|pptx?)$/i;
+const MAX=5*1024*1024,PARTE=700000,MAX_ADJ=6,DOC_OK=/\.(pdf|docx?|xlsx?|csv|txt|pptx?)$/i;
 const vacio=()=>({tipo:'error',asunto:'',detalle:'',adj:[]});
 let nueva=vacio(),filtroS='abiertas',abierta='',resp='',enviando=false,pantallaPrev='';
 const yo=()=>window.VYE_SESION?.usuario||'',esMia=s=>!yo()||s._creadoPor===yo(),lista=()=>store.solicitudes||[],abiertaS=s=>s.estado==='pendiente'||s.estado==='proceso';
@@ -19,7 +19,20 @@ const kb=n=>n>=1048576?n2.format(n/1048576)+' MB':Math.max(1,Math.round(n/1024))
 const pintar=()=>{if(vista==='solicitudes')render()};
 
 const leerUrl=f=>new Promise((ok,mal)=>{const r=new FileReader();r.onload=()=>ok(String(r.result));r.onerror=()=>mal(new Error('No se pudo leer el archivo'));r.readAsDataURL(f)});
+// un Word (.docx) es un zip: sus imágenes (capturas pegadas) se sacan para verlas sin abrir el documento
+async function imagenesDocx(file){
+  const b=new Uint8Array(await file.arrayBuffer()),v=new DataView(b.buffer),out=[];let p=b.length-22;
+  while(p>=0&&v.getUint32(p,true)!==0x06054b50)p--;if(p<0)return out;
+  let n=v.getUint16(p+10,true),o=v.getUint32(p+16,true);
+  for(let i=0;i<n;i++){const met=v.getUint16(o+10,true),cs=v.getUint32(o+20,true),fl=v.getUint16(o+28,true),el=v.getUint16(o+30,true),cl=v.getUint16(o+32,true),lo=v.getUint32(o+42,true),name=new TextDecoder().decode(b.subarray(o+46,o+46+fl));o+=46+fl+el+cl;
+    const ext=(name.match(/^word\/media\/.+\.(png|jpe?g|gif|bmp|webp)$/i)||[])[1];if(!ext||(met!==0&&met!==8))continue;
+    const ini=lo+30+v.getUint16(lo+26,true)+v.getUint16(lo+28,true),raw=b.subarray(ini,ini+cs);
+    let datos=raw;if(met===8){if(typeof DecompressionStream!=="function")continue;datos=new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer())}
+    const tipo="image/"+(ext.toLowerCase()==="jpg"?"jpeg":ext.toLowerCase());out.push(new File([datos],(file.name||"documento").replace(/\.docx$/i,"")+" · "+name.split("/").pop(),{type:tipo}))}
+  return out}
 async function adjuntar(files){
+  // primero las imágenes que vengan dentro de un Word, para que se vean de una
+  {const L=[];for(const f of files){if(/\.docx$/i.test(f.name||"")){try{const im=await imagenesDocx(f);L.push(...im);if(im.length)toast(im.length===1?"Se sacó la imagen del Word para verla de una":"Se sacaron "+im.length+" imágenes del Word para verlas de una")}catch{}}L.push(f)}files=L}
   for(const f of files){
     if(nueva.adj.length>=MAX_ADJ){toast(`Máximo ${MAX_ADJ} archivos por solicitud`);break}
     try{
