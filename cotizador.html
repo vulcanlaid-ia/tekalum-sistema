@@ -2966,9 +2966,10 @@ async function guardarCotizacion0(q){
   const {id,...body}=q;
   if(modo==="compartido"){
     const ref=id?db.doc("cotizaciones/"+id):db.collection("cotizaciones").doc();
-    if(vCorr){const {id:vid,...vb}=vCorr;await atomico(async()=>{await ref.set(JSON.parse(JSON.stringify(body)));await guardarDoc("ventas",vid,vb)});return ref.id}
+    if(vCorr){const {id:vid,...vb}=vCorr;await atomico(async()=>{await ref.set(JSON.parse(JSON.stringify(body)));await guardarDoc("ventas",vid,vb)});await clienteAOT(ref.id,q);return ref.id}
     await ref.set(JSON.parse(JSON.stringify(body)));
     if(cliVenta){const {id:vid,...vb}=cliVenta;await guardarDoc("ventas",vid,vb).catch(e=>toast("La cotización se guardó, pero el cliente en Finanzas no cambió: "+(e.msg||e.message||"")))}
+    await clienteAOT(ref.id,q);
     return ref.id;
   }else{
     const nid=id||("loc"+uid4());const i=quotes.findIndex(x=>x.id===nid);
@@ -4981,6 +4982,15 @@ async function crearOT(q){
     teorico:necesidades(q.items||[]),estimado:(!(q.items||[]).length&&horasLibre(q))||tiempoEstimado(q.items||[]),...(lineasDe(q).length?{trabajos:trabajosDe(q)}:{}),estado:"pendiente",asignados:[],compromiso:"",herramientas:[],despachos:[],creada:ahora,creadaPor:myId||null,
     historial:[{f:ahora,t:"OT creada desde la cotización "+q.numero,por:myId||null}]};
   const id=await guardarDoc("ordenes",null,o);toast(`Orden de trabajo ${o.numero} creada`);return id;
+}
+// La OT guarda una copia del cliente y la dirección al crearse. Si después los corrigen en la cotización
+// (por ejemplo, el cliente real era una empresa), la OT toma los datos nuevos y lo deja en su historial.
+async function clienteAOT(cid,q){
+  const o=otDeCot(cid);if(!o)return;
+  const n=String(q.cliente?.nombre||"").trim(),d=String(q.cliente?.direccion||"").trim();
+  if(String(o.cliente||"").trim()===n&&String(o.direccion||"").trim()===d)return;
+  try{await actualizarOT(o,{cliente:n,direccion:d},`Cliente actualizado desde la cotización ${q.numero}: ${n||"sin nombre"}`)}
+  catch(e){toast("La cotización se guardó, pero la orden de trabajo no tomó el cliente nuevo: "+(e.msg||e.message||""))}
 }
 async function actualizarOT(o,cambios,evento){
   const n={...o,...cambios,historial:[...(o.historial||[]),...(evento?[{f:new Date().toISOString(),t:evento,por:myId||null}]:[])]};
