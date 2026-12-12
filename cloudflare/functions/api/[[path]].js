@@ -188,6 +188,7 @@ function revisarNominaServidor(CONT, data, previo) {
 //   admin     → todo.
 //   contador  → Finanzas completa, incluido cerrar y reabrir meses y años. Es el único que corrige lo ya registrado.
 //   auxiliar  → Finanzas, pero solo registra: ingresos, egresos, traslados, ventas, compras, conciliar el banco.
+//               Al registrar una factura de materiales suma la entrada a bodega (no saca ni ajusta) y crea o completa el proveedor.
 //               No borra lo ya guardado, no cierra, no hace notas ni asientos. Puede corregir un ingreso o egreso
 //               solo si deja escrito el motivo (queda en el historial "ediciones" del documento).
 //   usuario   → sistema de gestión (cotizador, bodega, proveedores, órdenes). Sin acceso a Finanzas; no ve nóminas.
@@ -208,6 +209,8 @@ const NIVELES = {
     // hace y corrige cotizaciones (sin borrarlas); la orden de trabajo se crea sola al aprobar; puede guardar sus modelos
     cotizaciones: "cu", ordenes: "c", personalizadas: "cu",
     ingresos: "c*", egresos: "c*", traslados: "c", inversion: "c", ventas: "cu*", terceros: "cu", items: "c", compras: "rw*", maquinaria: "rw*",
+    // al registrar una factura de materiales: suma la entrada a bodega y crea o completa el proveedor (12 dic 2026)
+    bodega: "cu*", proveedores: "cu",
     ...lote(G_LIBRES, "rw"), ...lote(G_AGREGAR, "c"),
   },
   usuario: { ...BASE_GESTION, nominas: "-" },
@@ -258,6 +261,22 @@ const msgMotivo = "Para corregir un movimiento ya guardado escribe el motivo de 
 const CAMPOS_COBRO = ["cobrado", "causado", "fCobro", "cuenta"];
 const CAMPOS_PAGO = ["pagado", "fPago", "fPagoReg", "cuenta", "pagoId", "abonos", "anticipo", "fAnticipo"];
 const CAMPOS_CAUSA = ["destino", "cat", "venc", "causaModo", "causadaPor", "ctaLineas", "sinConta", "aporteId", "aporteSocio"];
+// bodega para la auxiliar: solo una entrada nueva (la de la factura de compra) que suma a lo que había; salidas, ajustes y conteos son del taller
+const CAMPOS_BODEGA_AUX = ["mov", "cantidad", "ultimoPrecio", "nombre", "unidad", "minimo", "ubicacion"];
+const msgBodegaAux = (rol) => `Tu rol (${ROL_TXT[rol]}) solo suma a la bodega las entradas de una factura de compra: las salidas, ajustes y conteos los hace el taller.`;
+function entradaBodegaAux(previo, data) {
+  const A = Array.isArray(previo?.mov) ? previo.mov : [], B = Array.isArray(data?.mov) ? data.mov : [];
+  const m = B[0];
+  if (!m || m.t !== "entrada" || !(+m.c > 0)) return false;
+  if (B.length !== Math.min(A.length + 1, 3000) || B.slice(1).some((x, i) => canon(x) !== canon(A[i]))) return false;
+  if (Math.abs(+data.cantidad - ((+previo?.cantidad || 0) + +m.c)) > 0.011) return false;
+  if (previo) {
+    const cam = cambiosDe(previo, data);
+    if (!cam.every((k) => CAMPOS_BODEGA_AUX.includes(k))) return false;
+    if ((+previo.minimo || 0) !== (+data.minimo || 0) || String(previo.ubicacion || "") !== String(data.ubicacion || "")) return false;
+  } else if (!Object.keys(limpioSrv(data)).every((k) => CAMPOS_BODEGA_AUX.includes(k)) || +data.minimo || data.ubicacion) return false;
+  return true;
+}
 const CAMPOS_ACTIVO = ["contab", "valor", "fAdq", "vidaAnios", "grupo", "clase", "cantidad", "baja"];
 // reglas propias de cada colección para los roles que no tienen acceso total
 async function condicion(env, rol, col, id, previo, data, borrar) {
@@ -329,6 +348,10 @@ async function condicion(env, rol, col, id, previo, data, borrar) {
       if (borrar) return "Esta factura ya está causada en Finanzas: no se puede borrar. Pide al contador que la corrija con una nota.";
       return cam.every((k) => CAMPOS_CAUSA.includes(k)) ? null : "Esta factura ya está causada en Finanzas: no se puede cambiar su valor, fecha ni proveedor. Corrígela con una nota crédito o débito (pídela al contador).";
     }
+    case "bodega":
+      if (!aux) return null;
+      if (borrar) return msgBodegaAux(rol);
+      return entradaBodegaAux(previo, data) ? null : msgBodegaAux(rol);
     case "maquinaria":
       if (nuevo) return aux || !data.contab ? null : msgContab;        // la gestión registra equipos; entrar a la contabilidad es del contador
       if (borrar) return aux ? msgFijo(rol) : previo.contab ? msgContab : null;
