@@ -1,0 +1,70 @@
+# Publica el sistema en Cloudflare Pages (proyecto "vidriosyestructuras")
+# cada vez que entra un cambio a main, o a mano desde la pestaña Actions.
+# Primero construye y corre las pruebas; solo si todas pasan, publica.
+# Si todavía no existen los secretos CLOUDFLARE_API_TOKEN y CLOUDFLARE_ACCOUNT_ID,
+# construye y prueba pero no publica nada.
+name: Publicar en Cloudflare
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# nunca dos publicaciones a la vez; la más nueva espera a que termine la anterior
+concurrency:
+  group: publicar-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloudflare
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cloudflare/package-lock.json
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Construir y probar
+        run: npm test
+
+      - name: Versión que se publicaría
+        run: |
+          echo "Versión construida: $(cat public/version.txt)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Revisar si hay claves de Cloudflare
+        id: claves
+        env:
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CUENTA: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -n "$TOKEN" ] && [ -n "$CUENTA" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Faltan los secretos CLOUDFLARE_API_TOKEN o CLOUDFLARE_ACCOUNT_ID. Se construyó y probó, pero no se publicó."
+          fi
+
+      # solo publica lo que ya está en main (no los pull requests)
+      - name: Publicar en Cloudflare Pages
+        if: steps.claves.outputs.ok == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: cloudflare
+          wranglerVersion: "4"
+          command: pages deploy --project-name=vidriosyestructuras --branch=main --commit-dirty=true

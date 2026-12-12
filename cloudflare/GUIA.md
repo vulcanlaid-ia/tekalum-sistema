@@ -55,11 +55,22 @@ Abre la dirección. La app pide **tu nombre** (aparece como autor de las cotizac
 ---
 
 ## Cuando cambie la app
-Si `cotizador.html` cambia:
+Desde el 11 dic 2026 la app se publica sola desde GitHub (ver `CLAUDE.md` en la raíz):
+1. Antes de trabajar: `git pull`.
+2. Haz el cambio y prueba en local: `npm test` (dentro de `cloudflare/`).
+3. `git commit` y `git push` a `main`. GitHub construye, corre las pruebas y, si pasan, publica.
+4. Mira el resultado en GitHub → pestaña **Actions** → "Publicar en Cloudflare".
+
+Publicar a mano desde el PC (solo si GitHub no está disponible):
 ```
 node construir.js
 npx wrangler pages deploy
 ```
+
+### Claves para que GitHub publique (una sola vez)
+- En Cloudflare: *My Profile → API Tokens → Create Token → Create Custom Token*, permiso **Account · Cloudflare Pages · Edit**, solo tu cuenta.
+- El **Account ID** está en *Workers & Pages* (columna derecha) o en el menú de la cuenta → *Copy account ID*.
+- En GitHub: repo → *Settings → Secrets and variables → Actions → New repository secret*. Crea `CLOUDFLARE_API_TOKEN` y `CLOUDFLARE_ACCOUNT_ID`.
 
 ## Si algo falla
 | Mensaje | Qué hacer |

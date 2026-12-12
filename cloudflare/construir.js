@@ -32,8 +32,11 @@ ${app}
 `;
 
 fs.mkdirSync(path.join(__dirname, "public"), { recursive: true });
-// datos reales que la función /api carga la primera vez (los mismos de la versión de Netlify)
-fs.copyFileSync(path.join(__dirname, "..", "netlify", "servidor", "datos-iniciales.mjs"), path.join(__dirname, "datos-iniciales.mjs"));
+// datos reales que la función /api carga la primera vez (los mismos de la versión de Netlify).
+// En GitHub no están (el repositorio no lleva datos reales): ahí se usa el archivo vacío.
+// La base de producción ya está sembrada, así que publicar con el vacío no cambia nada.
+const reales = path.join(__dirname, "..", "netlify", "servidor", "datos-iniciales.mjs");
+fs.copyFileSync(fs.existsSync(reales) ? reales : path.join(__dirname, "datos-iniciales-vacio.mjs"), path.join(__dirname, "datos-iniciales.mjs"));
 // versión = huella del contenido: la página la compara con /version.txt para saber si hay una más nueva
 const version = require("crypto").createHash("sha1").update(html).digest("hex").slice(0, 12);
 fs.writeFileSync(path.join(__dirname, "public", "version.txt"), version);
