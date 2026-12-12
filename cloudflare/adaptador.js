@@ -23,7 +23,7 @@
      cola  = lotes registrados sin internet que aún no suben (cada uno se sube completo o nada, con su misma clave)
      cache = base + cola (+ lo que se está preparando dentro de una operación agrupada): es lo que ve la pantalla */
   let base=null,cache=null,ver=null,confirmados=new Set(),cargando=null,fallos=0;
-  let cola=[],sinInternet=false,ultimoOk=0,vaciando=false,desdeCopia=0,enviandoAhora=null;
+  let cola=[],sinInternet=false,ultimoOk=0,vaciando=false,desdeCopia=0,enviandoAhora=null,subidos=0,alDia=null;
   let transaccion=null,colaEscrituras=Promise.resolve();   // operación agrupada en preparación y orden de las escrituras
   const listo=Promise.race([(async()=>{try{cola=(await IDB.cola()).filter(e=>e&&(e.metodo||e.lote))}catch{cola=[]}pintarEstado()})(),new Promise(r=>setTimeout(r,3000))]);
   // varias ventanas del mismo equipo comparten la cola: se vuelve a leer para no trabajar con una copia vieja
@@ -151,10 +151,12 @@
     cargando=(async()=>{
       try{
         await listo;
+        const venia=pendientes().length>0||(sinInternet&&Date.now()-tSin>120e3);   // había algo por subir o se venía de un rato sin internet: al terminar se confirma "Todo subido"
         if(!base)await cargarCopia();         // se abre ya con la copia guardada (con internet lenta no se espera a bajar todo)
         await leerCola();
         await vaciar();                       // primero se sube lo que se registró sin internet
         const cambio=await sincronizar();
+        if((venia||subidos)&&!pendientes().length&&!fallidos().length)marcarAlDia();
         enLinea();fallos=0;
         if(cambio||!cache){reconstruir();guardarCopia();notificar()}
         else if(cola.length)pintarEstado();
@@ -179,7 +181,14 @@
       try{(await llamar("/pulso")).fin()}catch{fueraDeLinea();return}
       await leerCola();   // ya con el turno: otra ventana pudo haber subido algo
       const malos=new Map();   // documentos cuyo cambio anterior fue rechazado: lo que sigue sobre ellos no se sube encima
-      for(const e of pendientes()){
+      const aparte=new Map();  // cotizaciones que chocaron y quedaron como copia: lo que sigue sobre ellas va a la copia
+      const lista=pendientes();
+      for(let i=0;i<lista.length;i++){const e=lista[i];
+        if(e.estado!=="pendiente")continue;
+        if(aparte.size&&e.lote&&e.lote.operaciones.some(o=>aparte.has(o.col+"|"+o.id))){
+          const L=e.lote.operaciones.map(o=>aparte.has(o.col+"|"+o.id)?{col:o.col,id:aparte.get(o.col+"|"+o.id),data:o.data}:o);
+          try{const x=await IDB.cambiar(e.n,v=>({...v,lote:{...v.lote,operaciones:L}}));if(x)Object.assign(e,x);else continue}catch{e.lote={...e.lote,operaciones:L}}
+        }
         const previa=opsDe(e).map(o=>malos.get(o.col+"|"+o.id)).find(Boolean);
         if(previa){e.estado="fallido";e.error=previa;try{await IDB.cambiar(e.n,o=>({...o,estado:"fallido",error:previa}))}catch{}continue}
         // se marca y se lee en el mismo paso: desde aquí ya no se le funde nada, porque pudo haber llegado al servidor
@@ -191,17 +200,43 @@
         finally{enviandoAhora=null}
         r.fin();
         if(r.status===401){pedirAcceso("Vuelve a entrar para subir lo que registraste sin internet.");return}
-        if(r.ok){let j=null;try{j=await r.json()}catch{}await quitar(e);if(j?.documentos)confirmarDocs(j.documentos);else if(j?.data)confirmarDocs([{col:e.col,id:e.id,data:e.metodo==="DELETE"?null:j.data}]);continue}
+        if(r.ok){subidos++;let j=null;try{j=await r.json()}catch{}await quitar(e);if(j?.documentos)confirmarDocs(j.documentos);else if(j?.data)confirmarDocs([{col:e.col,id:e.id,data:e.metodo==="DELETE"?null:j.data}]);continue}
         if(r.status>=500||r.status===429)return;                          // el servidor no pudo ahora: se intenta luego
         // 400/403/409: el servidor lo rechazó (permiso, mes cerrado, otra persona cambió el documento): no se pierde, se muestra para decidir
         let msg="";try{msg=(await r.json()).error||""}catch{}
-        e.estado="fallido";e.error=msg||("Error "+r.status);try{if(!await IDB.cambiar(e.n,o=>({...o,estado:"fallido",error:e.error}))){cola=cola.filter(y=>y!==e);continue}}catch{}
+        // dos personas cambiaron la misma cotización: lo de este equipo se guarda como una cotización aparte (como cuando hay internet)
+        const copia=r.status===409&&!/ya se usó con otros datos/.test(msg)&&copiaAparte(e);
+        if(copia){
+          try{const x=await IDB.cambiar(e.n,()=>({...e,lote:copia.lote,intentado:false,estado:"pendiente",aparteDe:copia.de}));if(!x){cola=cola.filter(y=>y!==e);continue}Object.assign(e,x)}catch{Object.assign(e,{lote:copia.lote,intentado:false,aparteDe:copia.de})}
+          aparte.set(copia.viejo,copia.nuevo);lista.splice(i+1,0,e);reconstruir();notificar();continue;
+        }
+        e.estado="fallido";e.error=msg||("Error "+r.status);e.codigo=r.status;try{if(!await IDB.cambiar(e.n,o=>({...o,estado:"fallido",error:e.error,codigo:r.status}))){cola=cola.filter(y=>y!==e);continue}}catch{}
         for(const o of opsDe(e))malos.set(o.col+"|"+o.id,e.error);
       }
     };
     try{if(navigator.locks)await navigator.locks.request("vye-cola",{ifAvailable:true},async l=>{if(l)await correr()});else await correr()}
     finally{vaciando=false;reconstruir();notificar();pintarEstado()}
   }
+  // la cotización de este equipo chocó con un cambio de otra persona: se arma la misma cotización como una nueva (borrador),
+  // con número provisional (el servidor le pone el definitivo) y "aparteDe" con el número de la otra, para decidir después
+  function copiaAparte(e){
+    const L=opsDe(e);if(!e.lote||L.length!==1||e.aparteDe)return null;
+    const o=L[0];if(o.col!=="cotizaciones"||!o.data)return null;
+    const d=copia(o.data),de=enBase(o)?.numero||d.numero||"";
+    for(const k of Object.keys(d))if(/^f_/.test(k)||/^_/.test(k)||["id","conversionVentaId","condicionesPago","envio","token","vistaCliente","ultimaVista","vistas","respuestaCliente"].includes(k))delete d[k];
+    d.estado="borrador";d.aparteDe=de;d.numero=String(d.numero||"COT-0000").replace(/^(COT-\d{4,}).*$/,"$1")+"-P";
+    const id=nuevoId();
+    return {de,viejo:"cotizaciones|"+o.id,nuevo:id,lote:{clave:nuevaClave(),operaciones:[{col:"cotizaciones",id,data:d,previo:null}]}};
+  }
+  // en un choque con otro cambio que no es una cotización, la persona decide: guardar lo suyo encima o descartarlo
+  async function guardarMio(e){
+    const lote={clave:nuevaClave(),operaciones:opsDe(e).map(o=>({col:o.col,id:o.id,data:o.data}))};
+    try{const x=await IDB.cambiar(e.n,v=>({usuario:v.usuario,n:v.n,ts:v.ts,lote,estado:"pendiente"}));if(x){for(const k of Object.keys(e))delete e[k];Object.assign(e,x)}}catch{}
+    reconstruir();notificar();pintarEstado();return refrescar();
+  }
+  // lo que espera subir se pide guardado de forma permanente: así el navegador no lo borra aunque le falte espacio
+  let persistente=false;
+  function pedirPersistente(){if(persistente)return;persistente=true;try{navigator.storage?.persisted?.().then(p=>p||navigator.storage.persist()).catch(()=>{})}catch{}}
   // guarda un lote en la cola; un cambio de un solo documento que aún no ha intentado subir se funde con él
   async function encolar(lote,fundible,intentado){
     if(fundible&&lote.operaciones.length===1){
@@ -218,6 +253,7 @@
         Object.assign(p,x);if(borra)await quitar(p);
         reconstruir();notificar();pintarEstado();return}
     }
+    pedirPersistente();
     const e={usuario:USR(),lote,ts:new Date().toISOString(),estado:"pendiente",...(intentado?{intentado:true}:{})};
     try{e.n=await IDB.add(e)}catch{const er=new Error("sin conexión");er.code="offline";er.msg="Sin internet, y este equipo no puede guardar en espera. Intenta de nuevo cuando vuelva la conexión.";throw er}
     cola.push(e);reconstruir();notificar();pintarEstado();
@@ -321,33 +357,42 @@
   const consejo=e=>{if(principal(e).col!=="cotizaciones")return "";const o=opsDe(e)[0]||{},g=enBase(o),v=g&&"$ "+Math.round(+g.total||0).toLocaleString("es-CO");
     return !g?"Esta cotización no está en el sistema.":superada(e)?`Ya hay una versión más nueva guardada (${v}). Puedes descartar esta.`:`En el sistema está guardada por ${v}. Compárala antes de descartar: lo de aquí es más nuevo.`};
   const hora=t=>{try{return new Date(t).toLocaleString("es-CO",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})}catch{return ""}};
-  function fueraDeLinea(){if(!sinInternet){sinInternet=true}pintarEstado()}
+  let tSin=0;
+  function fueraDeLinea(){if(!sinInternet){sinInternet=true;tSin=Date.now()}pintarEstado()}
   function enLinea(){sinInternet=false;ultimoOk=Date.now();desdeCopia=0;pintarEstado()}
+  // cierre: todo lo de este equipo subió y ya bajó lo de los demás
+  let tAlDia=0;
+  function marcarAlDia(){alDia={t:Date.now(),n:subidos};subidos=0;LS.set("vye-al-dia-"+USR(),String(alDia.t));clearTimeout(tAlDia);tAlDia=setTimeout(()=>{alDia=null;pintarEstado()},15*60e3)}
+  const horaCorta=t=>{try{return new Date(t).toLocaleTimeString("es-CO",{hour:"numeric",minute:"2-digit"})}catch{return ""}};
   function pintarEstado(){
     if(!document.body)return;
     const P=pendientes().length,F=fallidos().length;let el=document.getElementById("vye-estado");
-    if(!sinInternet&&!P&&!F){el?.remove();if(document.getElementById("vye-panel"))pintarPanel();return}
-    if(!el){el=document.createElement("button");el.id="vye-estado";el.type="button";el.onclick=abrirPanel;document.body.appendChild(el)}
+    const verde=!sinInternet&&!P&&!F&&!!alDia;
+    if(!sinInternet&&!P&&!F&&!verde){el?.remove();if(document.getElementById("vye-panel"))pintarPanel();return}
+    if(!el){el=document.createElement("button");el.id="vye-estado";el.type="button";el.onclick=()=>{if(el.dataset.verde){alDia=null;pintarEstado()}else abrirPanel()};document.body.appendChild(el)}
     const rojo=F>0&&!sinInternet,azul=!sinInternet&&P>0&&!F;
-    el.style.cssText="position:fixed;right:12px;bottom:56px;z-index:41;max-width:calc(100% - 24px);padding:8px 14px;border:0;border-radius:999px;font:600 13px system-ui,sans-serif;color:#fff;box-shadow:0 2px 10px rgba(0,0,0,.25);cursor:pointer;background:"+(rojo?"#b3261e":azul?"#1d4ed8":"#b45309");
+    el.style.cssText="position:fixed;right:12px;bottom:56px;z-index:41;max-width:calc(100% - 24px);padding:8px 14px;border:0;border-radius:999px;font:600 13px system-ui,sans-serif;color:#fff;box-shadow:0 2px 10px rgba(0,0,0,.25);cursor:pointer;background:"+(verde?"#15803d":rojo?"#b3261e":azul?"#1d4ed8":"#b45309");
+    if(verde){el.dataset.verde="1";el.title="Ocultar";el.textContent=`✓ Todo subido y al día · ${horaCorta(alDia.t)}${alDia.n?` · ${alDia.n} registro${alDia.n>1?"s":""} subido${alDia.n>1?"s":""}`:""}`;if(document.getElementById("vye-panel"))pintarPanel();return}
+    delete el.dataset.verde;el.title="";
     el.textContent=sinInternet?`Sin internet${P?` · ${P} por subir`:""}${F?` · ${F} con problema`:""}`:F?F>1?`${F} registros no se pudieron subir · Ver`:`1 registro no se pudo subir · Ver`:`Subiendo ${P} registro${P>1?"s":""}…`;
   }
   function abrirPanel(){if(!document.getElementById("vye-panel")){const d=document.createElement("div");d.id="vye-panel";d.style.cssText="position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:12px;background:rgba(18,24,28,.55)";d.onclick=e=>{if(e.target===d)d.remove()};document.body.appendChild(d)}pintarPanel()}
   function pintarPanel(){
     const d=document.getElementById("vye-panel");if(!d)return;
     const P=pendientes(),F=fallidos();
-    const fila=(e,fall)=>`<div style="padding:8px 0;border-top:1px solid #e3e6ea"><div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(NOM_COL[principal(e).col]||principal(e).col||"Registro")}${cual(e)?" "+esc(cual(e)):""}${principal(e).borra?" (borrar)":""}${principal(e).mas?` y ${principal(e).mas} documento${principal(e).mas>1?"s":""} más (se suben juntos)`:""}</b><span style="color:#667;font-size:12px">${esc(hora(e.ts))}</span></div><div style="color:#444;font-size:13px">${esc(resumen(e))||"&nbsp;"}</div>${fall?`<div style="color:#b3261e;font-size:13px;margin-top:2px">${esc(/ya se usó con otros datos/.test(e.error||"")?"Esta versión se envió dos veces con datos distintos.":e.error||"")}</div>${consejo(e)?`<div style="color:#444;font-size:13px;margin-top:2px">${esc(consejo(e))}</div>`:""}<button data-vp="descartar" data-n="${e.n}" style="margin-top:4px;font:inherit;font-size:12px;padding:3px 10px;border:1px solid #c7cdd4;border-radius:6px;background:#fff;cursor:pointer">Descartar</button>`:""}</div>`;
+    const fila=(e,fall)=>`<div style="padding:8px 0;border-top:1px solid #e3e6ea"><div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(NOM_COL[principal(e).col]||principal(e).col||"Registro")}${cual(e)?" "+esc(cual(e)):""}${principal(e).borra?" (borrar)":""}${principal(e).mas?` y ${principal(e).mas} documento${principal(e).mas>1?"s":""} más (se suben juntos)`:""}</b><span style="color:#667;font-size:12px">${esc(hora(e.ts))}</span></div><div style="color:#444;font-size:13px">${esc(resumen(e))||"&nbsp;"}</div>${fall?`<div style="color:#b3261e;font-size:13px;margin-top:2px">${esc(/ya se usó con otros datos/.test(e.error||"")?"Esta versión se envió dos veces con datos distintos.":e.error||"")}</div>${consejo(e)?`<div style="color:#444;font-size:13px;margin-top:2px">${esc(consejo(e))}</div>`:""}${e.codigo===409&&!/ya se usó con otros datos/.test(e.error||"")?`<button data-vp="mio" data-n="${e.n}" style="margin:4px 6px 0 0;font:inherit;font-size:12px;padding:3px 10px;border:1px solid #0d6b73;border-radius:6px;background:#fff;color:#0d6b73;cursor:pointer">Guardar el mío</button>`:""}<button data-vp="descartar" data-n="${e.n}" style="margin-top:4px;font:inherit;font-size:12px;padding:3px 10px;border:1px solid #c7cdd4;border-radius:6px;background:#fff;cursor:pointer">Descartar</button>`:""}</div>`;
     d.innerHTML=`<div style="width:min(560px,100%);max-height:88vh;overflow:auto;background:#fff;border-radius:14px;padding:18px;font:14px system-ui,sans-serif;color:#1f2326;box-shadow:0 20px 60px rgba(0,0,0,.35)">
       <div style="display:flex;justify-content:space-between;align-items:start;gap:8px"><div><h2 style="margin:0 0 4px;font-size:18px">${sinInternet?"Sin conexión a internet":"Registros por subir"}</h2>
       <div style="color:#556;font-size:13px">${sinInternet?`Puedes seguir registrando: todo queda guardado en este equipo y se sube solo cuando vuelva el internet. ${desdeCopia?"Los datos que ves son de la última vez que hubo conexión ("+esc(hora(desdeCopia))+").":""}`:"Se suben en el mismo orden en que se registraron."}</div></div><button data-vp="cerrar" style="border:0;background:none;font-size:22px;line-height:1;cursor:pointer" aria-label="Cerrar">×</button></div>
       ${P.length?`<h3 style="margin:14px 0 2px;font-size:14px">Por subir (${P.length})</h3>${P.map(e=>fila(e,false)).join("")}`:""}
       ${F.length?`<h3 style="margin:14px 0 2px;font-size:14px;color:#b3261e">No se pudieron subir (${F.length})</h3><div style="color:#556;font-size:13px">No se guardaron en el sistema. Revisa cada uno: si ya no hace falta, descártalo.</div>${F.map(e=>fila(e,true)).join("")}`:""}
-      ${!P.length&&!F.length?`<p style="color:#556">No hay nada pendiente.</p>`:""}
+      ${!P.length&&!F.length?`<p style="color:#556">No hay nada pendiente.${LS.get("vye-al-dia-"+USR())?" Todo quedó subido y al día: "+esc(hora(+LS.get("vye-al-dia-"+USR())))+".":""}</p>`:""}
       <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button data-vp="reintentar" style="font:inherit;padding:8px 16px;border:0;border-radius:8px;background:#0d6b73;color:#fff;cursor:pointer">Reintentar ahora</button></div></div>`;
   }
   document.addEventListener("click",async e=>{const b=e.target.closest("[data-vp]");if(!b)return;const a=b.dataset.vp;
     if(a==="cerrar")document.getElementById("vye-panel")?.remove();
     if(a==="reintentar"){b.textContent="Reintentando…";await refrescar();pintarPanel()}
+    if(a==="mio"){const x=cola.find(y=>String(y.n)===b.dataset.n);if(x&&confirm("¿Guardar tu versión encima?\n\nOtra persona cambió este registro mientras no había internet. Si sigues, lo tuyo reemplaza lo que ella guardó. Si no estás seguro, revisa primero lo que hay en el sistema."))await guardarMio(x),pintarPanel()}
     if(a==="descartar"){const x=cola.find(y=>String(y.n)===b.dataset.n);if(x&&confirm("¿Descartar "+(NOM_COL[principal(x).col]||"este registro").toLowerCase()+(cual(x)?" "+cual(x):"")+"?\n\n"+(superada(x)?"En el sistema ya hay una versión más nueva: no se pierde nada.":"Esta versión no se sube y se pierde. Lo que ya está guardado en el sistema no cambia.")))await quitar(x),reconstruir(),notificar(),pintarPanel(),pintarEstado()}
   });
   // el service worker guarda la página nueva en segundo plano; aquí se avisa para que se recargue cuando la persona quiera
@@ -495,9 +540,13 @@
     try{
       const r=await fetch("/version.txt",{cache:"no-store"}),v=r.ok?(await r.text()).trim():"";
       if(!/^[0-9a-f]{12}$/.test(v)||v===window.VYE_VERSION)return;
-      const p=await fetch("/?v="+v,{cache:"no-store"});if(!p.ok)return;
-      const html=await p.text();if(!html.includes('VYE_VERSION="'+v+'"'))return; // todavía se está publicando
-      await (await caches.open("tekalum-v5")).put("/shell",new Response(html,{headers:{"content-type":"text/html; charset=utf-8"}}));
+      // si esa versión ya quedó guardada en este equipo, NO se vuelve a bajar (antes se bajaba entera cada minuto mientras el aviso seguía en pantalla)
+      const c=await caches.open("tekalum-v5"),g=await c.match("/shell");
+      if(!(g&&(await g.text()).includes('VYE_VERSION="'+v+'"'))){
+        const p=await fetch("/?v="+v,{cache:"no-store"});if(!p.ok)return;
+        const html=await p.text();if(!html.includes('VYE_VERSION="'+v+'"'))return; // todavía se está publicando
+        await c.put("/shell",new Response(html,{headers:{"content-type":"text/html; charset=utf-8"}}));
+      }
       if(!tocada&&Date.now()-abierta<15e3&&sessionStorage.getItem("vye-act")!==v){sessionStorage.setItem("vye-act",v);location.reload()}else avisarVersionNueva();
     }catch{}
   }

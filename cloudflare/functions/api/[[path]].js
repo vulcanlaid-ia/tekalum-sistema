@@ -676,6 +676,35 @@ async function escribirLote(request, env, sesion, operaciones, clave, intento = 
     contadores.set(espacio, n);
     return { n, texto: espacio + (sinGuion ? String(n) : String(n).padStart(4, "0")) };
   }
+  // Números de cotización: el equipo propone el número (sin internet lo marca "-P", provisional) y aquí se asegura que sea único.
+  // Una cotización nueva (o que cambia de número) con un número provisional o ya usado por otra recibe el siguiente libre.
+  // Una que ya tiene número definitivo lo conserva aunque llegue un cambio hecho sin internet con el provisional.
+  let cotUsados = null; const cotDef = new Map();   // número -> id; id -> número definitivo asignado en este lote
+  const esProv = (n) => typeof n === "string" && /^COT-\d{4,}-P$/.test(n);
+  async function numeroCotizacion(id, data, previo) {
+    if (typeof data.numero !== "string") return;
+    if (!cotUsados) {
+      const { results } = await env.DB.prepare("SELECT id, json_extract(data, '$.numero') AS numero FROM docs WHERE col = 'cotizaciones'").all();
+      cotUsados = new Map(); for (const r of results) if (typeof r.numero === "string" && !cotUsados.has(r.numero)) cotUsados.set(r.numero, r.id);
+    }
+    const anterior = typeof previo?.numero === "string" ? previo.numero : "";
+    if (esProv(data.numero) && anterior && !esProv(anterior)) data.numero = anterior;
+    else if (esProv(data.numero) || (data.numero !== anterior && /^COT-\d{4,}$/.test(data.numero) && cotUsados.has(data.numero) && cotUsados.get(data.numero) !== id)) {
+      const max = Math.max(0, ...[...cotUsados.keys()].map((n) => +((/^COT-(\d{4,})$/.exec(n) || [])[1] || 0)));
+      data.numero = "COT-" + String(max + 1).padStart(4, "0");
+    }
+    if (!cotUsados.has(data.numero)) cotUsados.set(data.numero, id);
+    cotDef.set(id, data.numero);
+  }
+  // una orden o un ingreso hecho sin internet copia el número provisional de su cotización: se cambia por el definitivo
+  async function numeroDeCotizacion(data) {
+    const prov = [data.cotNumero, data.concepto].map((t) => typeof t === "string" && (t.match(/COT-\d{4,}-P\b/) || [])[0]).find(Boolean);
+    if (!prov) return;
+    let def = cotDef.get(data.cotId);
+    if (!def) { const f = await env.DB.prepare("SELECT json_extract(data, '$.numero') AS numero FROM docs WHERE col = 'cotizaciones' AND id = ?1").bind(String(data.cotId)).first(); def = f?.numero; }
+    if (typeof def !== "string" || esProv(def)) return;
+    for (const k of ["cotNumero", "concepto"]) if (typeof data[k] === "string") data[k] = data[k].split(prov).join(def);
+  }
   for (const op of operaciones) {
     const { col, id } = op;
     if (!COLECCIONES.includes(col) || !ID_VALIDO.test(id || "") || vistos.has(col + "/" + id)) throw fallo("Documento no válido o repetido en el lote.", 400);
@@ -743,6 +772,8 @@ async function escribirLote(request, env, sesion, operaciones, clave, intento = 
         }
       }
     }
+    if (data && col === "cotizaciones") await numeroCotizacion(id, data, previo);
+    if (data && ["ordenes", "ingresos"].includes(col) && data.cotId) await numeroDeCotizacion(data);
     if (data && col !== "config") sellar(data, previo, sesion);
     if (data && col === "egresos" && data.compraId && !previo) compraTotales.set(data.compraId, (compraTotales.get(data.compraId) || 0) + (+data.valor || 0));
     preparados.push({ col, id, data, previo, raw: fila?.data ?? null });

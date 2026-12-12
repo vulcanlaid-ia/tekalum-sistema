@@ -58,7 +58,10 @@ const server = http.createServer(async (req, res) => {
     if (!ruta.startsWith(path.join(RAIZ, "public")) || !fs.existsSync(ruta)) { res.writeHead(404);res.end("no");return; }
     cuenta("estatico:" + (f === "index.html" ? "index" : f));
     let cuerpo = fs.readFileSync(ruta);
-    if (f === "index.html" && extraHtml) { const t = cuerpo.toString(), i = t.lastIndexOf("</body>"); cuerpo = Buffer.from(t.slice(0, i) + extraHtml + t.slice(i)); }
+    // "versión nueva publicada": como en Cloudflare, cambia la página Y su version.txt
+    const verNueva = extraHtml ? crypto.createHash("sha1").update(extraHtml).digest("hex").slice(0, 12) : "";
+    if (f === "index.html" && extraHtml) { const t = cuerpo.toString().replace(/VYE_VERSION="[0-9a-f]{12}"/, 'VYE_VERSION="' + verNueva + '"'), i = t.lastIndexOf("</body>"); cuerpo = Buffer.from(t.slice(0, i) + extraHtml + t.slice(i)); }
+    if (f === "version.txt" && extraHtml) cuerpo = Buffer.from(verNueva);
     const etag = "\"" + crypto.createHash("sha1").update(cuerpo).digest("hex") + "\"";
     if (f === "index.html" && retardo.index) await dormir(retardo.index);
     void etag; // Cloudflare Pages no envía ETag en la página: el servidor de prueba tampoco
@@ -209,6 +212,8 @@ retardo.index = 500;retardo.all = 0;extraHtml = "<script>window.__nueva=1</scrip
 await olvidarRevision();
 await c("Page.reload");
 chk("con una versión nueva publicada aparece el aviso 'Actualizar'", await esperar(`!!document.getElementById("vye-nueva")`, 20));
+// con la versión nueva ya guardada y el aviso en pantalla (sin pulsar Actualizar), la página NO se vuelve a bajar cada minuto
+{ const a = golpes["estatico:index"] || 0; await w(70000); chk("con el aviso en pantalla, la página nueva no se vuelve a bajar cada minuto", (golpes["estatico:index"] || 0) === a, [a, golpes["estatico:index"]]); }
 await ev(`document.querySelector("#vye-nueva button")?.click()`);
 chk("al pulsar Actualizar queda la versión nueva", await esperar(`window.__nueva===1`, 20));
 chk("después de actualizar, el aviso ya no vuelve a salir", await (async () => { await olvidarRevision(); await c("Page.reload"); await esperar(`window.__nueva===1`, 20); await w(3000); return ev(`!document.getElementById("vye-nueva")`); })());

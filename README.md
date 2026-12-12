@@ -157,6 +157,16 @@ hoy (193 KB comprimidos × 240). Ahora: menos de 0,2 MB por hora sin cambios.
 - Los cambios de configuración (cierres, mapa de cuentas, precios) y los enlaces
   para clientes necesitan internet.
 - Los números de comprobante definitivos se asignan al sincronizar.
+- **Día entero sin internet (dic 2026).** Una cotización nueva hecha sin internet sale con número
+  provisional (`COT-0021-P`) y el servidor le pone el definitivo al subir; también corrige un número
+  repetido por dos equipos y el número de cotización copiado en órdenes e ingresos.
+- Si dos personas cambian la misma cotización, lo de este equipo se guarda como cotización aparte
+  (borrador, con `aparteDe`). En otros registros el choque queda en el panel con "Guardar el mío" o
+  "Descartar".
+- Al conectar después de trabajar sin internet, cuando todo subió y bajó lo de los demás, sale el
+  aviso verde "Todo subido y al día · hora". Lo que espera subir se pide guardado de forma permanente
+  (`navigator.storage.persist`).
+- Prueba sin Chrome: `cloudflare/prueba-cola.mjs` (corre en `npm test`).
 
 Pruebas: `cloudflare/prueba-sinconexion.mjs` (Chrome + el manejador real de la API;
 `node construir.js` primero) y los casos de versión y cambios en `prueba-permisos.mjs`.
