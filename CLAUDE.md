@@ -40,3 +40,7 @@ para que cualquier sesión la vea antes de preparar un arreglo. Sin nombres de
 clientes ni datos personales: mientras el repo sea público, cualquiera lo lee.
 
 - 2026-12-11: el código pasa a vivir en GitHub y se publica solo desde `main`.
+- 2026-12-12: la publicación automática y el arreglo de `construir.js` (usar el
+  archivo de datos vacío cuando no están los reales) se traen sobre el `main`
+  al día, en vez del PR #2, que había quedado atrás y habría devuelto a una
+  versión anterior los arreglos de OT, pagos y solicitudes.
