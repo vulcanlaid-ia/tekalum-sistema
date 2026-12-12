@@ -34,8 +34,9 @@ aplica igual. La pantalla solo oculta lo que no corresponde para no confundir.
 | items | rw | c | r | r |
 | compras | rw | rw* | rw* | rw* |
 | maquinaria | rw | rw* | rw* | rw* |
-| cotizaciones, órdenes, proveedores, retazos, sistemas… | r | r | rw | rw |
-| bodega | rw | r | rw | rw |
+| cotizaciones, órdenes, retazos, sistemas… | r | r | rw | rw |
+| proveedores | r | cu | rw | rw |
+| bodega | rw | cu* | rw | rw |
 | archivos, publicas | rw | rw | rw | rw |
 | auditoria, caja, chatarra (solo agregar) | c | c | c | c |
 | `config/contable` | todo | solo numeración, reglas de proveedor, modo de causación y marcar la conciliación (no cerrarla) | solo numeración y reglas de proveedor | ídem |
@@ -51,6 +52,10 @@ aplica igual. La pantalla solo oculta lo que no corresponde para no confundir.
 - **Ventas del `auxiliar`**: un borrador se completa y se contabiliza; una vez
   contabilizada solo se le pueden agregar datos de envío al cliente. Anular es
   del contador (con una nota crédito).
+- **Bodega y proveedores del `auxiliar`**: al registrar una factura de compra de
+  materiales suma la entrada a bodega (solo una entrada nueva que suma lo que dice
+  la factura; no saca, no ajusta, no borra ni cambia mínimo o ubicación) y crea o
+  completa el proveedor. No actualiza los precios del catálogo del taller.
 - **Compras**: se pueden corregir mientras no estén causadas en Finanzas; una vez
   causadas solo se permite clasificarlas (destino, vencimiento, modo de
   causación); no su valor, fecha ni proveedor.

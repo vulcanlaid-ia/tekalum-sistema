@@ -44,3 +44,7 @@ clientes ni datos personales: mientras el repo sea público, cualquiera lo lee.
   archivo de datos vacío cuando no están los reales) se traen sobre el `main`
   al día, en vez del PR #2, que había quedado atrás y habría devuelto a una
   versión anterior los arreglos de OT, pagos y solicitudes.
+- 2026-12-12: la auxiliar contable no podía registrar facturas de compra de
+  materiales (el ingreso a bodega y el proveedor estaban en solo lectura para su
+  rol). Se le permite sumar la entrada a bodega y crear o completar el
+  proveedor; no saca ni ajusta bodega y no cambia precios del catálogo.

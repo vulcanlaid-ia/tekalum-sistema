@@ -4441,7 +4441,7 @@ function formIngreso(){
     ${!loc&&d.prov&&d.prov!=="otro"?`<label class="chk" style="margin-top:10px"><input type="checkbox" id="ing-act" data-ing="actPrecios" ${d.actPrecios?"checked":""}> Guardar estos precios en la lista de este proveedor (para comparar y optimizar compras)</label>`:""}
     <div class="row" style="margin-top:10px;gap:18px">
       <label class="f" style="min-width:260px">IVA de la factura<select data-ing="ivaModo"><option value="inc" ${!d.sinIva&&d.conIva!==false?"selected":""}>Los precios ya incluyen IVA (${precios.operacion.iva} %)</option><option value="mas" ${!d.sinIva&&d.conIva===false?"selected":""}>A los precios hay que sumarles el IVA</option><option value="no" ${d.sinIva?"selected":""}>No lleva IVA (recibo, cuenta de cobro)</option></select></label>
-      ${loc?"":`<label class="chk"><input type="checkbox" data-ing="precioReal" ${d.precioReal!==false?"checked":""}> Usar estos precios reales en las cotizaciones <span class="pill st-real">✓ verde</span></label>`}</div>
+      ${loc||rolActual()==="auxiliar"?"":`<label class="chk"><input type="checkbox" data-ing="precioReal" ${d.precioReal!==false?"checked":""}> Usar estos precios reales en las cotizaciones <span class="pill st-real">✓ verde</span></label>`}</div>
     ${loc?"":bloqueFleteIng()}
     ${bloqueContaFactura()}
     <div class="row" style="margin-top:14px"><button class="btn primary" data-b="ing-guardar">${loc?"Registrar factura de la adecuación":"Registrar ingreso a bodega"}</button><span class="who">${loc?"Queda en Facturas de compra, en la contabilidad y en la inversión.":"Se suma a las existencias y queda en el historial de movimientos."}</span></div>
@@ -4491,7 +4491,8 @@ async function guardarIngresoDentro(){
     compraLineas.push(lineaCompra(key,l.mat==="otro"?l.nombre.trim():matInfo(key).nombre,l.mat==="otro"?l.unidad:matInfo(key).unidad,+l.cant,+l.pu||0,ivaArg(d)));
     if((prov||crear)&&d.actPrecios!==false&&+l.pu>0&&!key.startsWith("otros.")){const i=matInfo(key);nuevosPrecios[i.base]=Math.round(puSI/(i.factor||1))}
     // precio real de factura: pasa al catálogo y queda marcado en verde
-    if(d.precioReal!==false&&puSI>0&&!key.startsWith("otros.")){
+    // la auxiliar contable no cambia los precios del taller: su factura deja el precio en el proveedor, no en el catálogo
+    if(d.precioReal!==false&&rolActual()!=="auxiliar"&&puSI>0&&!key.startsWith("otros.")){
       const [g,id,col]=key.split("."),it=precios[g]?.[id];
       if(it){const fac=g==="perfiles"?(precios.colores[col]?.factor||1):1,aCat=v=>g==="perfiles"?v/fac/(precios.operacion.barra/1000):v,nuevo=aCat(puSI+fCot);
         const x={...it,precio:Math.round(nuevo),fuente:"Factura real",real:{factura:d.factura||"",proveedor:provNom,fecha:d.fecha||hoyISO(),pu:Math.round(puSI),unidad:matInfo(key).unidad,conIva:d.conIva!==false},flete:{v:Math.round(aCat(fCot)),pu:Math.round(fCot)}};delete x.nota;catNuevos.push([g,id,x]);reales++}

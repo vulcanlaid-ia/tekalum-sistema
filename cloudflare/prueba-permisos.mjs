@@ -164,6 +164,24 @@ esperar("auxiliar NO borra una cotización", await DEL("car", "cotizaciones", "q
 esperar("auxiliar crea la orden de trabajo al aprobar", await PUT("car", "ordenes", "o-car", { numero: "OT-9", estado: "pendiente" }), "ok");
 esperar("auxiliar NO cambia una orden de trabajo", await PUT("car", "ordenes", "o-car", { numero: "OT-9", estado: "terminada" }), "no");
 esperar("auxiliar NO toca la bodega", await PUT("car", "bodega", "b-car", { cantidad: 1 }), "no");
+// factura de compra de materiales (12 dic 2026): la auxiliar suma la entrada a bodega y crea o completa el proveedor
+{
+  sembrar("bodega", "vidrio.4mm", { cantidad: 5, minimo: 2, ubicacion: "A1", mov: [{ f: "2026-11-01", t: "entrada", c: 5, nota: "x" }] });
+  sembrar("proveedores", "pv1", { nombre: "Prov", precios: {} });
+  const b0 = leer("bodega", "vidrio.4mm"), m = { f: "2026-11-10T12:00:00.000Z", t: "entrada", c: 3, nota: "Ingreso · Factura F9 · Prov", por: "car", real: true, pu: 1000, cu: 1000 };
+  esperar("auxiliar: suma a bodega la entrada de una factura", await PUT("car", "bodega", "vidrio.4mm", { ...b0, cantidad: 8, mov: [m, ...b0.mov], ultimoPrecio: 1000 }), "ok");
+  esperar("auxiliar: material nuevo entra a bodega con la factura", await PUT("car", "bodega", "otros.tornillo", { cantidad: 10, minimo: 0, ubicacion: "", mov: [{ ...m, c: 10 }], nombre: "Tornillo", unidad: "und", ultimoPrecio: 50 }), "ok");
+  const b1 = leer("bodega", "vidrio.4mm");
+  esperar("auxiliar NO saca material de bodega", await PUT("car", "bodega", "vidrio.4mm", { ...b1, cantidad: 6, mov: [{ ...m, t: "salida", c: 2 }, ...b1.mov] }), "no");
+  esperar("auxiliar NO suma más de lo que dice la entrada", await PUT("car", "bodega", "vidrio.4mm", { ...b1, cantidad: 50, mov: [m, ...b1.mov] }), "no");
+  esperar("auxiliar NO borra movimientos anteriores", await PUT("car", "bodega", "vidrio.4mm", { ...b1, cantidad: 11, mov: [m] }), "no");
+  esperar("auxiliar NO cambia el mínimo ni la ubicación", await PUT("car", "bodega", "vidrio.4mm", { ...b1, minimo: 0, cantidad: 11, mov: [m, ...b1.mov] }), "no");
+  esperar("auxiliar NO borra un material de bodega", await DEL("car", "bodega", "vidrio.4mm"), "no");
+  esperar("auxiliar: crea el proveedor de una factura", await PUT("car", "proveedores", "pv-nuevo", { nombre: "Nuevo SAS", precios: {} }), "ok");
+  esperar("auxiliar: actualiza los precios del proveedor", await PUT("car", "proveedores", "pv1", { nombre: "Prov", precios: { "vidrio.4mm": 1000 } }), "ok");
+  esperar("auxiliar NO borra un proveedor", await DEL("car", "proveedores", "pv1"), "no");
+  esperar("auxiliar NO cambia los precios del taller", await PUT("car", "config", "precios", { operacion: { a: 2 } }), "no");
+}
 esperar("auxiliar NO cambia los usuarios", await PUT("car", "config", "usuarios", { nombres: { car: "Otra" } }), "no");
 esperar("auxiliar NO cambia el valor ni la fecha de un equipo en la contabilidad", await PUT("car", "maquinaria", "maq-contab", { nombre: "Cortadora", contab: "compra", valor: 1, fAdq: "2026-10-01", foto: "" }), "no");
 
