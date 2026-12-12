@@ -1294,7 +1294,9 @@ const n2 = new Intl.NumberFormat("es-CO",{maximumFractionDigits:2,minimumFractio
 const clone = o=>JSON.parse(JSON.stringify(o));
 const fecha = iso=>{try{return new Date(iso).toLocaleDateString("es-CO",{day:"2-digit",month:"short",year:"numeric"})}catch{return "—"}};
 const uid4 = ()=>Math.random().toString(36).slice(2,6).toUpperCase();
-function nuevoNumero(){const n=Math.max(0,...quotes.map(q=>+((/^COT-(\d{4,})$/.exec(q.numero||"")||[])[1]||0)))+1;return "COT-"+String(n).padStart(4,"0")}
+// sin internet el número es provisional ("-P"): al subir, el servidor le pone el definitivo (otro equipo pudo usar el mismo)
+const sinRedCot=()=>navigator.onLine===false||!!window.VYE_COLA?.sinInternet?.();
+function nuevoNumero(){const n=Math.max(0,...quotes.map(q=>+((/^COT-(\d{4,})(?:-P)?$/.exec(q.numero||"")||[])[1]||0)))+1;return "COT-"+String(n).padStart(4,"0")+(sinRedCot()?"-P":"")}
 function toast(msg){const t=$("#toast");t.textContent=msg;t.hidden=false;clearTimeout(toast._t);toast._t=setTimeout(()=>t.hidden=true,2600)}
 function deepMerge(base,over){const out=clone(base);for(const k in over||{}){if(over[k]&&typeof over[k]==="object"&&!Array.isArray(over[k])&&out[k])out[k]=deepMerge(out[k],over[k]);else out[k]=over[k]}return out}
 
@@ -2967,7 +2969,8 @@ async function guardarCotizacion0(q){
   if(modo==="compartido"){
     const ref=id?db.doc("cotizaciones/"+id):db.collection("cotizaciones").doc();
     if(vCorr){const {id:vid,...vb}=vCorr;await atomico(async()=>{await ref.set(JSON.parse(JSON.stringify(body)));await guardarDoc("ventas",vid,vb)});await clienteAOT(ref.id,q);return ref.id}
-    await ref.set(JSON.parse(JSON.stringify(body)));
+    const guardada=await ref.set(JSON.parse(JSON.stringify(body)));
+    if(typeof guardada?.numero==="string"&&guardada.numero!==q.numero)q.numero=guardada.numero; // el servidor le puso el número definitivo
     if(cliVenta){const {id:vid,...vb}=cliVenta;await guardarDoc("ventas",vid,vb).catch(e=>toast("La cotización se guardó, pero el cliente en Finanzas no cambió: "+(e.msg||e.message||"")))}
     await clienteAOT(ref.id,q);
     return ref.id;
@@ -8918,7 +8921,7 @@ document.addEventListener("click",async e=>{
       if(draft.flete){const f=fleteDe(draft),falta=!f.modo?"Elige cómo se entrega el trabajo":f.modo==="fuera"&&!f.valor?"Escribe el valor del transporte fuera de Pasto":"";if(falta){toast(falta);renderItems();const x=$(f.modo?"#q-flete-v":"#q-flete");x?.scrollIntoView({block:"center"});x?.focus({preventScroll:true});return}}
       {const sp=sinPrecio(draft.items);if(sp.length&&!draft.avisoPrecio){draft.avisoPrecio=true;toast(`Ojo: ${sp.length} material${sp.length>1?"es":""} sin precio cuenta${sp.length>1?"n":""} en $0 (${sp.slice(0,3).join(", ")}). Pulsa Guardar otra vez para guardar así.`);return}delete draft.avisoPrecio}
       const bg=document.querySelectorAll('[data-act="guardar"]');bg.forEach(x=>x.disabled=true);guardarDraftLocal(); // si el servidor la rechaza, no se pierde lo armado
-      try{const q=clone(draft),venta=yaVenta(draft),id0=q.id,id=await guardarCotizacion(q);toast(q.aparteDe&&id!==id0&&!venta?`Alguien más había cambiado ${q.aparteDe}. Lo tuyo quedó aparte como ${q.numero}.`:venta&&venta.id!==id?`Guardada como cotización nueva ${q.numero}. ${venta.numero} quedó igual porque ya es una venta.`:`Cotización ${q.numero} guardada`);if(cotAnterior===id)cotAnterior="";lienzoBlanco();detalleId=id;detalleTab="doc";vista="detalle";render();if(quotes.find(q=>q.id===id)?.estado==="aprobada"&&window.COTFIN)setTimeout(()=>COTFIN.abrir(id),0)}
+      try{const q=clone(draft),venta=yaVenta(draft),id0=q.id,id=await guardarCotizacion(q);toast(q.aparteDe&&id!==id0&&!venta?`Alguien más había cambiado ${q.aparteDe}. Lo tuyo quedó aparte como ${q.numero}.`:venta&&venta.id!==id?`Guardada como cotización nueva ${q.numero}. ${venta.numero} quedó igual porque ya es una venta.`:/-P$/.test(q.numero||"")?`Cotización ${q.numero} guardada sin internet. El número es provisional: al subir se le pone el definitivo.`:`Cotización ${q.numero} guardada`);if(cotAnterior===id)cotAnterior="";lienzoBlanco();detalleId=id;detalleTab="doc";vista="detalle";render();if(quotes.find(q=>q.id===id)?.estado==="aprobada"&&window.COTFIN)setTimeout(()=>COTFIN.abrir(id),0)}
       catch(err){bg.forEach(x=>x.disabled=false);guardarDraftLocal();toast(errMsg(err)+" Lo que escribiste sigue en este equipo.")}
       break}
     case "editar":{if(autoEnCurso)await autoEnCurso;if(d.id)detalleId=d.id;const q=quotes.find(x=>x.id===detalleId);if(q){if(sinGuardar()&&!await autoguardar()&&!confirm("Tienes otra cotización sin guardar ("+(draft.cliente?.nombre||draft.numero)+"). Si sigues, se pierde lo que escribiste. ¿Continuar?"))break;draft=clone(q);draft.cliente ||= {nombre:"",telefono:"",direccion:""};anclarCot(q.id,huellaCot(draft),q);guardarDraftLocal();limpiarEditor();modoCot="uno";

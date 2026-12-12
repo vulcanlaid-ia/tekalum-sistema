@@ -283,6 +283,30 @@ esperar("admin: ve todo", { s: Object.keys((await pedir("jefe", "GET", "/api/all
   esperar("/api/all trae la versión en una cabecera", { s: 200, b: 0 }, "ok");
 }
 
+// ---- números de cotización: sin internet el equipo propone uno provisional ("-P"); el servidor asegura que no se repita ----
+{
+  const num = (id) => leer("cotizaciones", id)?.numero, igual = (a, b) => ({ s: a === b ? 200 : 0, b: [a, b] });
+  await PUT("jefe", "cotizaciones", "qn-1", { numero: "COT-0050", cliente: { nombre: "A" } });
+  esperar("cotización con número libre: lo conserva", igual(num("qn-1"), "COT-0050"), "ok");
+  await PUT("cris", "cotizaciones", "qn-2", { numero: "COT-0050", cliente: { nombre: "B" } });
+  esperar("dos equipos sacan el mismo número: la segunda recibe el siguiente libre", igual(num("qn-2"), "COT-0051"), "ok");
+  await PUT("cris", "cotizaciones", "qn-3", { numero: "COT-0050-P", cliente: { nombre: "C" } });
+  esperar("número provisional hecho sin internet: el servidor pone el definitivo", igual(num("qn-3"), "COT-0052"), "ok");
+  await PUT("cris", "cotizaciones", "qn-3", { numero: "COT-0050-P", cliente: { nombre: "C corregido" } });
+  esperar("un cambio sin internet sobre una cotización que ya tiene número definitivo no se lo quita", igual(num("qn-3"), "COT-0052"), "ok");
+  await PUT("cris", "cotizaciones", "qn-1", { numero: "COT-0050", cliente: { nombre: "A2" } });
+  esperar("editar una cotización con su propio número no lo cambia", igual(num("qn-1"), "COT-0050"), "ok");
+  await PUT("jefe", "cotizaciones", "q1", { numero: "COT-1", cliente: { nombre: "Z" } });
+  esperar("números antiguos con otro formato no se tocan", igual(num("q1"), "COT-1"), "ok");
+  const r = await pedir("jefe", "POST", "/api/lote", { clave: "numeros-prov-1", operaciones: [
+    { col: "cotizaciones", id: "qn-4", data: { numero: "COT-0052-P", cliente: { nombre: "D" } }, previo: null },
+    { col: "ordenes", id: "on-4", data: { numero: "OT-2612-ABCD", cotId: "qn-4", cotNumero: "COT-0052-P", cliente: "D" }, previo: null }] });
+  esperar("la respuesta trae el número definitivo para que la pantalla lo muestre", igual(r.b?.documentos?.[0]?.data?.numero, "COT-0053"), "ok");
+  esperar("la orden de trabajo hecha en el mismo envío toma el número definitivo", igual(leer("ordenes", "on-4")?.cotNumero, "COT-0053"), "ok");
+  await PUT("jefe", "ordenes", "on-3", { numero: "OT-2612-EFGH", cotId: "qn-3", cotNumero: "COT-0050-P", cliente: "C" });
+  esperar("una orden subida después también toma el número definitivo de su cotización", igual(leer("ordenes", "on-3")?.cotNumero, "COT-0052"), "ok");
+}
+
 console.log(`OK: ${ok}   FALLOS: ${fallos.length}`);
 if (fallos.length) process.exitCode = 1; // que npm test se detenga si algo falla
 for (const f of fallos) console.log("  ✗", f);

@@ -48,3 +48,9 @@ clientes ni datos personales: mientras el repo sea público, cualquiera lo lee.
   materiales (el ingreso a bodega y el proveedor estaban en solo lectura para su
   rol). Se le permite sumar la entrada a bodega y crear o completar el
   proveedor; no saca ni ajusta bodega y no cambia precios del catálogo.
+- 2026-12-12: en el local se trabaja todo el día sin internet y se conecta al cierre. Se agregó:
+  número provisional de cotización (`-P`) que el servidor vuelve definitivo y único, choque de
+  cotizaciones guardado como copia aparte, "Guardar el mío" en otros choques, aviso verde "Todo
+  subido y al día" y guardado permanente de la cola. Va junto con el ahorro de datos del PR #6.
+  Al cierre conviene conectar todos los computadores a la vez unos minutos, para que cada uno reciba
+  lo de los demás.
